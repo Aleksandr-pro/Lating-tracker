@@ -52,6 +52,35 @@ Settings → Secrets and variables → Actions:
 
 Приложение будет доступно по адресу вида `https://lating-tracker.<аккаунт>.workers.dev`.
 
+### 2.2.1. Вариант Б: деплой через Cloudflare Builds (Connected Build)
+
+Если подключаете репозиторий в дашборде Cloudflare (Workers & Pages → Create → Connect to Git),
+укажите:
+
+| Параметр | Значение |
+|---|---|
+| Build command | `npm ci` |
+| Deploy command | `npx wrangler deploy` |
+| Root directory | `/` (корень репозитория) |
+
+⚠️ **Корень репозитория должен содержать проект** — `wrangler.jsonc`, `worker/`, `web/`.
+Если в ветке, которую собирает Cloudflare, только README (как в `main` до мержа PR), сборка
+падает с ошибкой `Could not detect a directory containing static files`. Решение — вмержить PR
+или указать в настройках сборки нужную ветку.
+
+База D1 создаётся и привязывается **один раз вручную** (автоматически её создаёт только
+GitHub Actions):
+
+```bash
+npx wrangler login
+npx wrangler d1 create lating-db          # вернёт database_id
+# вставить database_id в wrangler.jsonc → d1_databases[0].database_id
+npx wrangler d1 migrations apply lating-db --remote
+```
+
+Приложение при первом запросе создаёт таблицы само, даже если миграции не запускались
+(страховка в `worker/src/index.ts`), поэтому забыть про этот шаг не страшно.
+
 ### 2.3. Локальный запуск
 
 ```bash
