@@ -1042,7 +1042,8 @@
   // ---------------------------------------------------------------------
 
   async function init(force = false) {
-    setView('mark');
+    const requested = new URLSearchParams(location.search).get('view');
+    setView(requested === 'history' ? 'history' : 'mark');
     if (force) state.config = null;
     await loadConfig();
     const today = (state.config && state.config.today) || todayIso();
