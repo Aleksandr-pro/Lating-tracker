@@ -158,6 +158,23 @@ try {
   execFileSync('node', ['scripts/set-api-base.mjs', 'none'], { stdio: 'pipe' });
 }
 
+// --- Классы школы: А, Б, В, Г; в 11-м нет Г ---
+const chipClasses = $$('#class-chips .chip').map((c) => c.dataset.cls);
+check('есть классы В и Г', chipClasses.includes('8В') && chipClasses.includes('8Г'), chipClasses.slice(0, 6).join(','));
+check('11А, 11Б, 11В есть', ['11А', '11Б', '11В'].every((c) => chipClasses.includes(c)));
+check('11Г отсутствует', !chipClasses.includes('11Г'));
+check('всего классов 43 (10×4 + 3)', chipClasses.length === 43, String(chipClasses.length));
+
+// запись в Г-класс проходит успешно
+nameInput.value = `Голиков ${rnd(3)}`;
+nameInput.dispatchEvent(new window.Event('input', { bubbles: true }));
+await wait(500);
+$('#class-input').value = '7Г';
+$('#class-input').dispatchEvent(new window.Event('input', { bubbles: true }));
+$('#submit-btn').click();
+await wait(900);
+check('ученик из 7Г отмечен', $('#result-card').textContent.includes('7Г'), $('#result-card').textContent);
+
 // --- В интерфейсе нет настройки сервера ---
 check('нет поля адреса сервера', !window.document.querySelector('#api-base'));
 check('нет поля PIN в интерфейсе', !window.document.querySelector('#admin-pin'));
