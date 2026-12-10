@@ -105,5 +105,16 @@ $$('.seg[data-period]').find((b) => b.dataset.period === 'month').click();
 await wait(900);
 check('отчёт за месяц отрисован', $('#history-stats').textContent.length > 0);
 
+// --- Проверка разметки для планшетов: наличие обёрток под сетку ---
+const markSide = window.document.querySelector('.view-mark .mark-side');
+const historySide = window.document.querySelector('.view-history .history-side');
+check('есть обёртка левой колонки отметки', Boolean(markSide));
+check('есть обёртка колонок истории', Boolean(historySide));
+check('отчёт вынесен из левой колонки истории', Boolean(window.document.querySelector('.view-history .history-report-card')));
+
+// --- В интерфейсе нет настройки сервера ---
+check('нет поля адреса сервера', !window.document.querySelector('#api-base'));
+check('нет поля PIN в интерфейсе', !window.document.querySelector('#admin-pin'));
+
 console.log(failed ? `\n❌ Провалено проверок: ${failed}` : '\n✅ Все проверки интерфейса пройдены');
 process.exit(failed ? 1 : 0);
