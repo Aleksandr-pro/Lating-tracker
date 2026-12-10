@@ -24,6 +24,8 @@
         background: #f4f6fb;
         box-shadow: 0 20px 50px -20px rgba(0, 0, 0, 0.8);
       }
+      iframe.tablet { width: 768px; height: 1024px; }
+      iframe.tablet-land { width: 1024px; height: 768px; }
       .note {
         margin: 28px auto 0; max-width: 720px; padding: 14px 18px;
         background: #131c2e; border: 1px solid #24314a; border-radius: 14px;
@@ -43,6 +45,14 @@
       <div class="frame">
         <h2>История и отчёты</h2>
         <iframe src="./index.html?view=history" title="История"></iframe>
+      </div>
+      <div class="frame">
+        <h2>Планшет (портрет)</h2>
+        <iframe class="tablet" src="./index.html" title="Планшет"></iframe>
+      </div>
+      <div class="frame">
+        <h2>Планшет (ландшафт)</h2>
+        <iframe class="tablet-land" src="./index.html" title="Планшет ландшафт"></iframe>
       </div>
     </div>
     <div class="note">

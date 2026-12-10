@@ -496,11 +496,101 @@ input:focus {
 }
 @keyframes spin { to { transform: rotate(360deg); } }
 
+/* ---------- Обёртки сетки (мобильный вид) ---------- */
+.mark-side,
+.history-side { display: flex; flex-direction: column; gap: 14px; }
+.view-mark,
+.view-history { display: flex; flex-direction: column; gap: 14px; }
+
+/* ---------- Планшеты ---------- */
 @media (min-width: 620px) {
   main { padding: 20px 18px 10px; }
   .card { padding: 20px; }
   .export-row .btn { flex: 0 1 auto; min-width: 140px; }
   .export-row .btn-primary { flex: 0 1 auto; margin-left: auto; }
+}
+
+/* Планшет: две колонки — отметка слева, таблица справа */
+@media (min-width: 780px) and (orientation: portrait), (min-width: 960px) {
+  .app { max-width: 1180px; }
+
+  .view-mark {
+    display: grid;
+    grid-template-columns: minmax(320px, 380px) minmax(0, 1fr);
+    align-items: start;
+    gap: 16px;
+  }
+  .view-mark > .report {
+    background: var(--surface);
+    border: 1px solid var(--line);
+    border-radius: var(--radius);
+    box-shadow: var(--shadow);
+    padding: 18px;
+    position: sticky;
+    top: calc(var(--safe-top) + 112px);
+    max-height: calc(100dvh - 150px);
+    display: flex;
+    flex-direction: column;
+  }
+  .view-mark > .report .table-wrap {
+    overflow-y: auto;
+    flex: 1;
+    min-height: 0;
+    margin: 0 -6px;
+    padding: 0 6px;
+  }
+  .view-mark .mark-side {
+    position: sticky;
+    top: calc(var(--safe-top) + 112px);
+  }
+  .view-mark .mark-card input { font-size: 17px; }
+  .view-mark .btn-lg { min-height: 56px; font-size: 17px; }
+
+  /* История: управление + дни слева, отчёт справа */
+  .view-history {
+    display: grid;
+    grid-template-columns: minmax(300px, 360px) minmax(0, 1fr);
+    grid-template-areas:
+      'side report'
+      'side days';
+    align-items: start;
+    gap: 16px;
+  }
+  .view-history .history-side { display: contents; }
+  .view-history .history-report-card { grid-area: report; min-width: 0; }
+  .view-history .history-days-card { grid-area: days; }
+  .view-history .history-days-card .date-list {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(190px, 1fr));
+    gap: 8px;
+    max-height: 340px;
+    overflow-y: auto;
+  }
+  .view-history > .history-side > .card:first-child { grid-area: side; position: sticky; top: calc(var(--safe-top) + 112px); }
+  .view-history .table-wrap { overflow-x: auto; }
+
+  /* Таблицы на планшете — крупнее и ровнее */
+  .table { font-size: 15px; }
+  .table th { padding: 9px 12px; }
+  .table td { padding: 12px 12px; }
+  .table .num { width: 44px; }
+  .table .time { font-size: 15.5px; }
+
+  /* Подсказки в две колонки, чтобы длинный список не растягивал экран */
+  .suggestions { max-height: 320px; overflow-y: auto; }
+}
+
+/* Большой планшет и ландшафт: чуть больше воздуха */
+@media (min-width: 1100px) {
+  .view-mark { grid-template-columns: minmax(360px, 420px) minmax(0, 1fr); gap: 20px; }
+  .view-history { grid-template-columns: minmax(340px, 400px) minmax(0, 1fr); gap: 20px; }
+  .card { padding: 22px; }
+  .view-mark > .report { padding: 20px; }
+}
+
+/* Высокие экраны — панель отметки не «улетает» */
+@media (min-width: 960px) and (min-height: 900px) {
+  .view-mark .mark-card { padding: 24px; }
 }
 
 @media (prefers-reduced-motion: reduce) {

@@ -43,15 +43,16 @@
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M3 12a9 9 0 1 0 3-6.7"/><path d="M3 4v5h5"/><path d="M12 8v4l3 2"/></svg>
           История
         </button>
-        <button class="tab tab-icon" id="open-settings" aria-label="Настройки" title="Настройки">
+        <button class="tab tab-icon" id="open-settings" aria-label="О приложении" title="О приложении">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.9l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.9-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.9.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.9 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1A1.7 1.7 0 0 0 4.6 9a1.7 1.7 0 0 0-.3-1.9l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.9.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.9-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.9V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg>
-          <span class="sr-only">Настройки</span>
+          <span class="sr-only">О приложении</span>
         </button>
       </nav>
 
       <main>
         <!-- ЭКРАН ОТМЕТКИ -->
-        <section class="view" id="view-mark">
+        <section class="view view-mark" id="view-mark">
+          <div class="mark-side">
           <div class="card mark-card">
             <label class="field-label" for="name-input">Кто опоздал?</label>
             <div class="input-wrap">
@@ -92,6 +93,7 @@
           </div>
 
           <div id="result-card" class="result" hidden></div>
+          </div>
 
           <section class="report">
             <div class="section-head">
@@ -118,7 +120,8 @@
         </section>
 
         <!-- ЭКРАН ИСТОРИИ -->
-        <section class="view" id="view-history" hidden>
+        <section class="view view-history" id="view-history" hidden>
+          <div class="history-side">
           <div class="card">
             <div class="history-controls">
               <div class="segmented" role="group" aria-label="Период">
@@ -139,7 +142,9 @@
             </div>
           </div>
 
-          <div class="card">
+          </div>
+
+          <div class="card history-report-card">
             <div class="section-head">
               <h2 id="history-title">Отчёт</h2>
               <span class="badge" id="history-count">0</span>
@@ -175,9 +180,12 @@
             <p class="hint center">CSV открывается в Excel и Google Таблицах</p>
           </div>
 
-          <div class="card">
+          </div>
+
+          <div class="card history-days-card">
             <div class="section-head"><h2>Дни с опозданиями</h2></div>
             <div class="date-list" id="date-list"></div>
+          </div>
           </div>
         </section>
       </main>
@@ -193,24 +201,17 @@
       <div class="sheet-backdrop" data-close></div>
       <div class="sheet-body" role="dialog" aria-modal="true" aria-labelledby="settings-title">
         <div class="sheet-head">
-          <h2 id="settings-title">Настройки</h2>
+          <h2 id="settings-title">О приложении</h2>
           <button class="icon-btn" data-close aria-label="Закрыть">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"/></svg>
           </button>
         </div>
         <div class="sheet-content">
-          <label class="field-label" for="api-base">Адрес сервера</label>
-          <input type="url" id="api-base" placeholder="https://lating-tracker.username.workers.dev" />
-          <p class="hint">Нужен только для установленного APK. В браузере используется текущий адрес.</p>
-
-          <label class="field-label" for="admin-pin">PIN администратора</label>
-          <input type="password" id="admin-pin" inputmode="numeric" placeholder="Если задан на сервере" />
-          <p class="hint">Позволяет отменять отметки и выгружать отчёты при включённой защите.</p>
-
-          <div class="sheet-actions">
-            <button class="btn btn-primary" id="save-settings">Сохранить</button>
-          </div>
+          <p class="hint">Приложение работает с сервером школы автоматически — настраивать ничего не нужно.</p>
           <div class="about" id="about-block"></div>
+          <div class="sheet-actions">
+            <button class="btn btn-primary" data-close>Закрыть</button>
+          </div>
         </div>
       </div>
     </div>
