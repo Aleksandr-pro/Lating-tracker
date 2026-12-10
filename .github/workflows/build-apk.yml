@@ -40,7 +40,18 @@ jobs:
           distribution: temurin
           java-version: 21
 
-      - uses: android-actions/setup-android@v3
+      - name: Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Android SDK
+        run: |
+          if [ -z "$ANDROID_HOME" ]; then
+            echo "::error::ANDROID_HOME не задан — образ раннера не содержит Android SDK"
+            exit 1
+          fi
+          echo "ANDROID_HOME=$ANDROID_HOME"
+          ls "$ANDROID_HOME/platforms" | tail -3
+          echo "$ANDROID_HOME/platform-tools" >> "$GITHUB_PATH"
 
       - run: npm ci
 
