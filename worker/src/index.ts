@@ -1,0 +1,503 @@
+import {
+  type CheckinReportRow,
+  type D1Database,
+  type Env,
+  type ReportSummary,
+  type StudentRow,
+  addDays,
+  buildSummary,
+  formatDateLongRu,
+  formatDateRu,
+  isValidClass,
+  localParts,
+  monthBounds,
+  nameKey,
+  normalizeClass,
+  parseDate,
+  parseFullName,
+  toCsvFile,
+  todayInTz,
+  weekdayRu,
+} from './lib';
+
+const JSON_HEADERS = {
+  'content-type': 'application/json; charset=utf-8',
+  'cache-control': 'no-store',
+};
+
+function json(data: unknown, status = 200, extra: Record<string, string> = {}): Response {
+  return new Response(JSON.stringify(data), { status, headers: { ...JSON_HEADERS, ...extra } });
+}
+
+function badRequest(message: string, status = 400): Response {
+  return json({ ok: false, error: message }, status);
+}
+
+function envInt(value: string | undefined, fallback: number): number {
+  const n = Number(value);
+  return Number.isFinite(n) ? n : fallback;
+}
+
+function tz(env: Env): string {
+  return env.SCHOOL_TZ || 'Asia/Aqtobe';
+}
+
+function nowIso(): string {
+  return new Date().toISOString();
+}
+
+/** Проверка PIN администратора, если он задан в настройках воркера. */
+function isAdmin(env: Env, request: Request): boolean {
+  const pin = (env.ADMIN_PIN || '').trim();
+  if (!pin) return true; // PIN не задан — режим без пароля
+  const header = request.headers.get('x-admin-pin') || '';
+  const url = new URL(request.url);
+  return header === pin || url.searchParams.get('pin') === pin;
+}
+
+interface SettingsRow {
+  school_name: string | null;
+  lesson_start: string | null;
+  late_after_min: number | null;
+}
+
+async function getSettings(db: D1Database): Promise<SettingsRow | null> {
+  try {
+    return await db
+      .prepare('SELECT school_name, lesson_start, late_after_min FROM settings WHERE id = 1')
+      .first<SettingsRow>();
+  } catch {
+    return null; // таблицы может не быть до миграции — не ломаем приложение
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Маршруты
+// ---------------------------------------------------------------------------
+
+async function handleConfig(env: Env): Promise<Response> {
+  const settings = await getSettings(env.DB);
+  const now = new Date();
+  const local = localParts(now, tz(env));
+  return json({
+    ok: true,
+    schoolName: settings?.school_name || env.SCHOOL_NAME || 'Школа',
+    timeZone: tz(env),
+    today: local.date,
+    serverTime: now.toISOString(),
+    localTime: local.time,
+    lessonStart: settings?.lesson_start ?? null,
+    lateAfterMin: settings?.late_after_min ?? null,
+    adminPinRequired: Boolean((env.ADMIN_PIN || '').trim()),
+  });
+}
+
+interface StudentHit {
+  id: number;
+  name: string;
+  class: string;
+  lastSeenAt: string | null;
+  seenToday: boolean;
+}
+
+type StudentHitRaw = Omit<StudentHit, 'seenToday'> & { seenToday: number };
+
+async function searchStudents(env: Env, query: string, limit = 12): Promise<StudentHit[]> {
+  const date = todayInTz(tz(env));
+  const key = nameKey(query);
+  const like = `%${key.replace(/[%_]/g, '')}%`;
+  const stmt = env.DB.prepare(
+    `SELECT s.id, s.name, s.class, s.last_seen_at AS lastSeenAt,
+            EXISTS(
+              SELECT 1 FROM checkins c
+               WHERE c.student_id = s.id AND c.local_date = ? AND c.voided = 0
+            ) AS seenToday
+       FROM students s
+      WHERE s.name_key LIKE ? OR s.name LIKE ?
+      ORDER BY s.last_seen_at DESC NULLS LAST, s.name
+      LIMIT ?`,
+  ).bind(date, like, `%${formatLike(query)}%`, limit);
+  const res = await stmt.all<StudentHitRaw>();
+  return (res.results ?? []).map((r) => ({ ...r, seenToday: Boolean(r.seenToday) }));
+}
+
+function formatLike(query: string): string {
+  return (query || '').replace(/[%_]/g, '').trim();
+}
+
+interface CheckinResponseRow {
+  id: number;
+  studentId: number;
+  name: string;
+  class: string;
+  date: string;
+  time: string;
+  checkedAt: string;
+  lateMinutes: number | null;
+}
+
+async function reportRows(
+  env: Env,
+  from: string,
+  to: string,
+  opts: { class?: string; studentId?: number } = {},
+): Promise<CheckinReportRow[]> {
+  const where: string[] = ['c.local_date BETWEEN ? AND ?', 'c.voided = 0'];
+  const binds: (string | number)[] = [from, to];
+  if (opts.class) {
+    where.push('s.class = ?');
+    binds.push(opts.class);
+  }
+  if (opts.studentId) {
+    where.push('s.id = ?');
+    binds.push(opts.studentId);
+  }
+  const res = await env.DB.prepare(
+    `SELECT c.id, c.student_id, s.name, s.class, c.local_date, c.local_time,
+            c.checked_at, c.late_minutes, c.method
+       FROM checkins c
+       JOIN students s ON s.id = c.student_id
+      WHERE ${where.join(' AND ')}
+      ORDER BY c.local_date, c.local_time`,
+  )
+    .bind(...binds)
+    .all<CheckinReportRow>();
+  return res.results ?? [];
+}
+
+function toResponseRows(rows: CheckinReportRow[]): CheckinResponseRow[] {
+  return rows.map((r) => ({
+    id: r.id,
+    studentId: r.student_id,
+    name: r.name,
+    class: r.class,
+    date: r.local_date,
+    time: r.local_time,
+    checkedAt: r.checked_at,
+    lateMinutes: r.late_minutes,
+  }));
+}
+
+async function handleReport(env: Env, url: URL): Promise<Response> {
+  const tzName = tz(env);
+  const today = todayInTz(tzName);
+  const date = parseDate(url.searchParams.get('date'));
+  const month = url.searchParams.get('month');
+  const fromParam = parseDate(url.searchParams.get('from'));
+  const toParam = parseDate(url.searchParams.get('to'));
+
+  let from: string;
+  let to: string;
+  let label: string;
+  let selectedDate: string | undefined;
+
+  if (date) {
+    from = date;
+    to = date;
+    selectedDate = date;
+    label = `${formatDateRu(date)}, ${weekdayRu(date)}`;
+  } else if (month && monthBounds(month)) {
+    ({ from, to } = monthBounds(month)!);
+    label = formatDateLongRu(from).replace(/ \d{4}$/, ` — ${formatDateLongRu(to)}`);
+  } else if (fromParam) {
+    from = fromParam;
+    to = toParam ?? today;
+    label = `${formatDateRu(from)} — ${formatDateRu(to)}`;
+  } else {
+    from = today;
+    to = today;
+    selectedDate = today;
+    label = `Сегодня, ${formatDateRu(today)}, ${weekdayRu(today)}`;
+  }
+  if (to < from) [from, to] = [to, from];
+
+  const classFilter = url.searchParams.get('class') || undefined;
+  const rows = await reportRows(env, from, to, { class: classFilter ? normalizeClass(classFilter) : undefined });
+  const summary: ReportSummary = buildSummary(rows, from, to, selectedDate);
+
+  const format = url.searchParams.get('format');
+  if (format === 'csv') {
+    if (!isAdmin(env, url as unknown as Request) && (env.ADMIN_PIN || '').trim()) {
+      return badRequest('Требуется PIN администратора', 401);
+    }
+    return csvResponse(rows, label, env);
+  }
+
+  return json({ ok: true, date: selectedDate ?? null, from, to, label, rows: toResponseRows(rows), summary });
+}
+
+function csvResponse(rows: CheckinReportRow[], label: string, env: Env): Response {
+  const school = (env.SCHOOL_NAME || 'Школа').replace(/[\\/:*?"<>|]/g, '');
+  const header = ['№', 'Дата', 'День', 'Фамилия и имя', 'Класс', 'Время', 'Опоздание, мин'];
+  const body = rows.map((r, i) => [
+    i + 1,
+    formatDateRu(r.local_date),
+    weekdayRu(r.local_date),
+    r.name,
+    r.class,
+    r.local_time.slice(0, 5),
+    r.late_minutes ?? '',
+  ]);
+  const csv = toCsvFile([header, ...body]);
+  const stamp = rows.length ? rows[0].local_date : todayInTz(tz(env));
+  const filename = `${school} - опоздания - ${label.replace(/\s+/g, ' ')}.csv`;
+  return new Response(csv, {
+    headers: {
+      'content-type': 'text/csv; charset=utf-8',
+      'content-disposition': `attachment; filename="report-${stamp}.csv"; filename*=UTF-8''${encodeURIComponent(filename)}`,
+      'cache-control': 'no-store',
+    },
+  });
+}
+
+async function handleCheckin(env: Env, request: Request): Promise<Response> {
+  let body: { name?: string; class?: string; deviceId?: string; lateMinutes?: number };
+  try {
+    body = (await request.json()) as typeof body;
+  } catch {
+    return badRequest('Некорректный JSON');
+  }
+  const parsed = parseFullName(body.name || '');
+  if (!parsed.valid || parsed.key.length < 3) {
+    return badRequest('Укажите фамилию и имя (например: Иванов Иван)');
+  }
+  const settings = await getSettings(env.DB);
+  const tzName = tz(env);
+  const now = new Date();
+  const local = localParts(now, tzName);
+  const dedupe = envInt(env.DEDUPE_MINUTES, 0);
+  const dayKey = dedupe > 0 ? `${local.date}#${Math.floor(local.minutes / dedupe)}` : local.date;
+
+  let student = await env.DB.prepare('SELECT id, name, class, created_at, last_seen_at FROM students WHERE name_key = ?')
+    .bind(parsed.key)
+    .first<StudentRow>();
+  let isNew = false;
+
+  if (!student) {
+    const cls = normalizeClass(body.class || '');
+    if (!isValidClass(cls)) {
+      return json({ ok: false, code: 'CLASS_REQUIRED', error: 'Новый ученик — укажите класс' }, 422);
+    }
+    const created = nowIso();
+    const ins = await env.DB.prepare(
+      'INSERT INTO students (name, name_key, class, created_at, last_seen_at) VALUES (?, ?, ?, ?, ?) RETURNING id, name, class, created_at, last_seen_at',
+    )
+      .bind(parsed.fullName, parsed.key, cls, created, created)
+      .first<StudentRow>();
+    student = ins ?? { id: 0, name: parsed.fullName, class: cls, created_at: created, last_seen_at: created };
+    isNew = true;
+  } else if (body.class && isValidClass(normalizeClass(body.class))) {
+    // Класс мог измениться (перевод в другой класс) — обновляем, но не требуем ввода.
+    const cls = normalizeClass(body.class);
+    if (cls !== student.class) {
+      await env.DB.prepare('UPDATE students SET class = ? WHERE id = ?').bind(cls, student.id).run();
+      student = { ...student, class: cls };
+    }
+  }
+
+  // Опоздание в минутах относительно начала уроков
+  let lateMinutes: number | null = null;
+  if (settings?.lesson_start) {
+    const [lh, lm] = settings.lesson_start.split(':').map(Number);
+    const startMin = lh * 60 + (lm || 0);
+    const diff = local.minutes - startMin;
+    const threshold = settings.late_after_min ?? 0;
+    lateMinutes = diff > threshold ? diff : 0;
+  }
+
+  const existing = await env.DB.prepare(
+    'SELECT id, student_id, local_date, local_time, checked_at, late_minutes FROM checkins WHERE student_id = ? AND day_key = ?',
+  )
+    .bind(student.id, dayKey)
+    .first<{
+      id: number;
+      student_id: number;
+      local_date: string;
+      local_time: string;
+      checked_at: string;
+      late_minutes: number | null;
+    }>();
+
+  let checkinRow = existing;
+  let alreadyMarked = false;
+
+  if (existing) {
+    alreadyMarked = true;
+  } else {
+    const checkedAt = now.toISOString();
+    try {
+      checkinRow = await env.DB.prepare(
+        `INSERT INTO checkins (student_id, checked_at, local_date, local_time, late_minutes, day_key, method, device_id, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+         RETURNING id, student_id, local_date, local_time, checked_at, late_minutes`,
+      )
+        .bind(
+          student.id,
+          checkedAt,
+          local.date,
+          local.time,
+          lateMinutes,
+          dayKey,
+          isNew ? 'new' : 'search',
+          (body.deviceId || '').slice(0, 64) || null,
+          checkedAt,
+        )
+        .first<typeof checkinRow>();
+    } catch (err) {
+      // Гонка двух одновременных отметок — берём существующую запись.
+      const again = await env.DB.prepare(
+        'SELECT id, student_id, local_date, local_time, checked_at, late_minutes FROM checkins WHERE student_id = ? AND day_key = ?',
+      )
+        .bind(student.id, dayKey)
+        .first<typeof checkinRow>();
+      if (!again) throw err;
+      checkinRow = again;
+      alreadyMarked = true;
+    }
+  }
+
+  await env.DB.prepare('UPDATE students SET last_seen_at = ? WHERE id = ?').bind(nowIso(), student.id).run();
+
+  const rows = await reportRows(env, local.date, local.date);
+  return json({
+    ok: true,
+    isNew,
+    alreadyMarked,
+    student: { id: student.id, name: student.name, class: student.class },
+    checkin: checkinRow
+      ? {
+          id: checkinRow.id,
+          date: checkinRow.local_date,
+          time: checkinRow.local_time,
+          checkedAt: checkinRow.checked_at,
+          lateMinutes: checkinRow.late_minutes,
+        }
+      : null,
+    report: { date: local.date, rows: toResponseRows(rows), summary: buildSummary(rows, local.date, local.date, local.date) },
+  });
+}
+
+/** Список дат, в которые были опоздания — для экрана «История». */
+async function handleDates(env: Env): Promise<Response> {
+  const res = await env.DB.prepare(
+    `SELECT local_date AS date, COUNT(*) AS count
+       FROM checkins WHERE voided = 0
+      GROUP BY local_date ORDER BY local_date DESC LIMIT 400`,
+  ).all<{ date: string; count: number }>();
+  return json({ ok: true, dates: res.results ?? [] });
+}
+
+async function handleVoid(env: Env, request: Request, id: number): Promise<Response> {
+  if (!isAdmin(env, request)) return badRequest('Требуется PIN администратора', 401);
+  await env.DB.prepare('UPDATE checkins SET voided = 1 WHERE id = ?').bind(id).run();
+  return json({ ok: true });
+}
+
+async function handleUpdateStudent(env: Env, request: Request, id: number): Promise<Response> {
+  if (!isAdmin(env, request)) return badRequest('Требуется PIN администратора', 401);
+  const body = (await request.json().catch(() => ({}))) as { class?: string; name?: string };
+  const updates: string[] = [];
+  const binds: (string | number)[] = [];
+  if (body.class) {
+    if (!isValidClass(body.class)) return badRequest('Некорректный класс');
+    updates.push('class = ?');
+    binds.push(normalizeClass(body.class));
+  }
+  if (body.name) {
+    const parsed = parseFullName(body.name);
+    if (!parsed.valid) return badRequest('Некорректное ФИО');
+    updates.push('name = ?', 'name_key = ?');
+    binds.push(parsed.fullName, parsed.key);
+  }
+  if (!updates.length) return badRequest('Нет данных для обновления');
+  binds.push(id);
+  await env.DB.prepare(`UPDATE students SET ${updates.join(', ')} WHERE id = ?`).bind(...binds).run();
+  return json({ ok: true });
+}
+
+async function handleStudent(env: Env, id: number): Promise<Response> {
+  const student = await env.DB.prepare('SELECT id, name, class, created_at, last_seen_at FROM students WHERE id = ?')
+    .bind(id)
+    .first<StudentRow>();
+  if (!student) return badRequest('Ученик не найден', 404);
+  const res = await env.DB.prepare(
+    `SELECT local_date AS date, local_time AS time, checked_at AS checkedAt, late_minutes AS lateMinutes
+       FROM checkins WHERE student_id = ? AND voided = 0
+      ORDER BY checked_at DESC LIMIT 60`,
+  )
+    .bind(id)
+    .all<{ date: string; time: string; checkedAt: string; lateMinutes: number | null }>();
+  return json({ ok: true, student, checkins: res.results ?? [] });
+}
+
+// ---------------------------------------------------------------------------
+// Роутер
+// ---------------------------------------------------------------------------
+
+export default {
+  async fetch(request: Request, env: Env): Promise<Response> {
+    const url = new URL(request.url);
+    const path = url.pathname.replace(/\/+$/, '') || '/';
+
+    if (path.startsWith('/api/')) {
+      try {
+        if (request.method === 'OPTIONS') {
+          return new Response(null, {
+            status: 204,
+            headers: {
+              'access-control-allow-origin': '*',
+              'access-control-allow-headers': 'content-type,x-admin-pin',
+              'access-control-allow-methods': 'GET,POST,PUT,DELETE,OPTIONS',
+            },
+          });
+        }
+        const response = await route(request, env, url, path);
+        response.headers.set('access-control-allow-origin', '*');
+        return response;
+      } catch (err) {
+        const message = err instanceof Error ? err.message : String(err);
+        console.error('API error:', message);
+        return json({ ok: false, error: 'Внутренняя ошибка сервера', detail: message }, 500);
+      }
+    }
+
+    // Всё остальное — статичный интерфейс (PWA), отданный из биндинга ASSETS.
+    return env.ASSETS.fetch(request);
+  },
+};
+
+async function route(request: Request, env: Env, url: URL, path: string): Promise<Response> {
+  const method = request.method;
+
+  if (path === '/api/health') {
+    return json({ ok: true, service: 'lating-tracker', time: nowIso(), timeZone: tz(env) });
+  }
+  if (path === '/api/config' && method === 'GET') return handleConfig(env);
+
+  if (path === '/api/students') {
+    if (method === 'GET') {
+      const q = url.searchParams.get('q') || '';
+      if (q.trim().length < 2) return json({ ok: true, students: [] });
+      return json({ ok: true, students: await searchStudents(env, q) });
+    }
+  }
+  const studentMatch = /^\/api\/students\/(\d+)$/.exec(path);
+  if (studentMatch) {
+    const id = Number(studentMatch[1]);
+    if (method === 'GET') return handleStudent(env, id);
+    if (method === 'PUT' || method === 'PATCH') return handleUpdateStudent(env, request, id);
+  }
+
+  if (path === '/api/checkins' && method === 'POST') return handleCheckin(env, request);
+
+  const checkinMatch = /^\/api\/checkins\/(\d+)$/.exec(path);
+  if (checkinMatch && method === 'DELETE') return handleVoid(env, request, Number(checkinMatch[1]));
+
+  if (path === '/api/report' && method === 'GET') return handleReport(env, url);
+  if (path === '/api/dates' && method === 'GET') return handleDates(env);
+
+  return badRequest('Не найдено', 404);
+}
+
+// Ре-экспорт для тестов
+export { localParts, parseFullName, nameKey, normalizeClass, monthBounds, addDays };

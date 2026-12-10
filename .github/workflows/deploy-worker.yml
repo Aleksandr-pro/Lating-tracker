@@ -1,0 +1,144 @@
+name: Deploy Cloudflare Worker
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'worker/**'
+      - 'web/**'
+      - 'wrangler.jsonc'
+      - 'package.json'
+      - 'package-lock.json'
+      - '.github/workflows/deploy-worker.yml'
+  workflow_dispatch:
+    inputs:
+      create_db:
+        description: 'Создать базу D1, если её ещё нет'
+        type: boolean
+        default: false
+
+concurrency:
+  group: deploy-worker
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - name: Проверка типов
+        run: npx tsc --noEmit -p worker/tsconfig.json
+      - name: Тесты логики
+        run: node --test tests/*.test.mjs
+
+      - name: Интеграционные тесты API и интерфейса
+        run: |
+          npm run db:migrate:local
+          npx wrangler dev --local --port 8787 > wrangler-dev.log 2>&1 &
+          for i in $(seq 1 30); do
+            curl -sf http://127.0.0.1:8787/api/health > /dev/null && break
+            sleep 1
+          done
+          node tests/api.integration.mjs
+          node tests/ui.smoke.mjs
+          kill %1 || true
+
+  deploy:
+    needs: test
+    runs-on: ubuntu-latest
+    environment: production
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+
+      - name: Проверка секретов Cloudflare
+        id: check
+        env:
+          CF_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CF_ACCOUNT: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          if [ -z "$CF_TOKEN" ] || [ -z "$CF_ACCOUNT" ]; then
+            echo "configured=false" >> "$GITHUB_OUTPUT"
+            {
+              echo "### ⚠️ Деплой пропущен"
+              echo ""
+              echo "Добавьте секреты репозитория **CLOUDFLARE_API_TOKEN** и **CLOUDFLARE_ACCOUNT_ID**"
+              echo "(Settings → Secrets and variables → Actions → New repository secret), затем запустите workflow вручную."
+            } >> "$GITHUB_STEP_SUMMARY"
+            echo "::warning::Секреты Cloudflare не заданы — деплой пропущен. Смотрите README, раздел 2."
+          else
+            echo "configured=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Создать базу D1 (если нужно)
+        id: db
+        if: steps.check.outputs.configured == 'true'
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          set +e
+          OUT=$(npx wrangler d1 list --json 2>/dev/null)
+          ID=$(echo "$OUT" | node -e "let s='';process.stdin.on('data',d=>s+=d).on('end',()=>{try{const j=JSON.parse(s);const db=(j||[]).find(x=>x.name==='lating-db');console.log(db?db.uuid:'')}catch(e){console.log('')}})")
+          if [ -z "$ID" ]; then
+            echo "База lating-db не найдена, создаю…"
+            npx wrangler d1 create lating-db --json > create.json 2>/dev/null || cat create.json
+            ID=$(node -e "try{console.log(require('./create.json').uuid||'')}catch(e){console.log('')}")
+          fi
+          if [ -z "$ID" ]; then
+            echo "::error::Не удалось получить database_id базы lating-db"
+            exit 1
+          fi
+          echo "database_id=$ID" >> "$GITHUB_OUTPUT"
+          echo "✓ D1 database_id: $ID"
+
+      - name: Подставить database_id в wrangler.jsonc
+        if: steps.check.outputs.configured == 'true'
+        run: |
+          node -e "
+            const fs=require('fs');
+            const id='${{ steps.db.outputs.database_id }}';
+            let s=fs.readFileSync('wrangler.jsonc','utf8');
+            s=s.replace(/\"database_id\":\s*\"[^\"]*\"/, '\"database_id\": \"'+id+'\"');
+            fs.writeFileSync('wrangler.jsonc', s);
+          "
+          grep -n 'database_id' wrangler.jsonc
+
+      - name: Миграции БД
+        if: steps.check.outputs.configured == 'true'
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: npx wrangler d1 migrations apply lating-db --remote
+
+      - name: Деплой воркера
+        id: deploy
+        if: steps.check.outputs.configured == 'true'
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          npx wrangler deploy 2>&1 | tee deploy.log
+          URL=$(grep -oE 'https://[a-z0-9.-]+\.workers\.dev' deploy.log | head -1)
+          echo "url=$URL" >> "$GITHUB_OUTPUT"
+          echo "### Приложение задеплоено: $URL" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Обновить переменную API_BASE_URL
+        if: steps.check.outputs.configured == 'true' && steps.deploy.outputs.url != ''
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh variable set API_BASE_URL --body "${{ steps.deploy.outputs.url }}" --repo "${{ github.repository }}" || \
+          echo "::warning::Не удалось обновить переменную API_BASE_URL (нужны права actions: write)"

@@ -1,0 +1,109 @@
+/**
+ * Дымовой тест интерфейса: загружает web/index.html в jsdom, подменяет fetch
+ * на живой локальный воркер и проверяет ключевые сценарии.
+ * Запуск: node tests/ui.smoke.mjs [baseUrl]
+ */
+import { readFile } from 'node:fs/promises';
+import path from 'node:path';
+import { JSDOM } from 'jsdom';
+
+const BASE = process.argv[2] || 'http://127.0.0.1:8787';
+const root = path.resolve('.');
+
+const html = await readFile(path.join(root, 'web/index.html'), 'utf8');
+const dom = new JSDOM(html, {
+  url: 'https://example.test/',
+  runScripts: 'outside-only',
+  pretendToBeVisual: true,
+});
+const { window } = dom;
+
+// Минимальные заглушки браузерных API, которых нет в jsdom
+window.fetch = (input, init) => fetch(new URL(input, BASE).href, init);
+window.navigator.vibrate = () => true;
+window.HTMLElement.prototype.scrollIntoView = () => {};
+window.matchMedia = window.matchMedia || (() => ({ matches: false, addEventListener() {}, removeEventListener() {} }));
+
+const errors = [];
+window.addEventListener('error', (e) => errors.push(e.message));
+window.console.error = (...a) => errors.push(a.join(' '));
+
+for (const file of ['web/config.js', 'web/app.js']) {
+  const code = await readFile(path.join(root, file), 'utf8');
+  window.eval(code);
+}
+
+const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+const $ = (sel) => window.document.querySelector(sel);
+const $$ = (sel) => Array.from(window.document.querySelectorAll(sel));
+
+let failed = 0;
+function check(name, cond, extra = '') {
+  if (cond) {
+    console.log(`✓ ${name}`);
+  } else {
+    failed++;
+    console.error(`✗ ${name} ${extra}`);
+  }
+}
+
+await wait(1200);
+
+check('нет ошибок в консоли', errors.length === 0, errors.join(' | '));
+check('название школы отрисовано', $('#school-name').textContent.length > 0, $('#school-name').textContent);
+check('таблица сегодня отрисована', $('#today-table tbody').children.length > 0);
+const firstRow = $('#today-table tbody').querySelector('tr');
+check('в строке 4 ячейки: №, ФИО, класс, время', firstRow && firstRow.children.length === 4);
+
+// --- Сценарий: новый ученик (уникальное ФИО, чтобы тест был повторяемым) ---
+const LETTERS = 'абвгдежзиклмнопрстуф';
+const rnd = (n) => Array.from({ length: n }, () => LETTERS[Math.floor(Math.random() * LETTERS.length)]).join('');
+const NEW_NAME = `Пробник${rnd(4)} Проб${rnd(3)}`.replace(/^(\S)/, (m) => m.toUpperCase());
+const nameInput = $('#name-input');
+nameInput.value = NEW_NAME;
+nameInput.dispatchEvent(new window.Event('input', { bubbles: true }));
+await wait(600);
+check('для нового ФИО показано поле «Класс»', $('#class-block').hidden === false);
+check('кнопка отправки активна', $('#submit-btn').disabled === false);
+
+$('#class-input').value = '10Б';
+$('#class-input').dispatchEvent(new window.Event('input', { bubbles: true }));
+$('#submit-btn').click();
+await wait(900);
+
+check('результат отметки показан', $('#result-card').hidden === false, $('#result-card').className);
+check('новый ученик попал в таблицу', $('#today-table tbody').textContent.includes(NEW_NAME), NEW_NAME);
+check('баннер «Ученик добавлен»', $('#result-card').textContent.includes('Ученик добавлен'), $('#result-card').textContent);
+
+// --- Сценарий: повторная отметка уже известного ученика ---
+nameInput.value = NEW_NAME.toLowerCase();
+nameInput.dispatchEvent(new window.Event('input', { bubbles: true }));
+await wait(700);
+const suggestions = $$('.suggestion');
+check('появилась подсказка для известного ученика', suggestions.length > 0);
+check('подсказка содержит класс', suggestions[0] && suggestions[0].textContent.includes('10Б'), suggestions[0]?.textContent);
+
+if (suggestions[0]) {
+  suggestions[0].click();
+  await wait(150);
+  check('класс подставлен без ввода', $('#selected-chip').textContent.includes('10Б'));
+  check('поле класса скрыто', $('#class-block').hidden === true);
+  $('#submit-btn').click();
+  await wait(900);
+  check('повторная отметка распознана', $('#result-card').textContent.includes('Уже отмечен'), $('#result-card').textContent);
+}
+
+// --- Сценарий: история ---
+$$('.tab[data-view]').find((t) => t.dataset.view === 'history').click();
+await wait(900);
+check('экран истории открыт', $('#view-history').hidden === false);
+check('история содержит записи сегодня', $('#history-table tbody').children.length > 0);
+check('кнопки экспорта видны', Boolean($('#btn-download') && $('#btn-share') && $('#btn-mail')));
+
+// --- Переключение на месяц ---
+$$('.seg[data-period]').find((b) => b.dataset.period === 'month').click();
+await wait(900);
+check('отчёт за месяц отрисован', $('#history-stats').textContent.length > 0);
+
+console.log(failed ? `\n❌ Провалено проверок: ${failed}` : '\n✅ Все проверки интерфейса пройдены');
+process.exit(failed ? 1 : 0);

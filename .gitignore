@@ -1,0 +1,26 @@
+# зависимости
+node_modules/
+npm-debug.log*
+
+# сборка
+dist/
+.wrangler/
+create.json
+deploy.log
+
+# Android
+android/.gradle/
+android/build/
+android/app/build/
+android/local.properties
+android/.idea/
+*.jks
+*.keystore
+release.keystore
+
+# служебное
+.DS_Store
+.env
+.env.*
+!.env.example
+tests/.tmp/

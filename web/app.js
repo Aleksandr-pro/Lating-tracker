@@ -1,0 +1,1070 @@
+/* global Capacitor */
+(() => {
+  'use strict';
+
+  // ---------------------------------------------------------------------
+  // Конфигурация и состояние
+  // ---------------------------------------------------------------------
+
+  const STORE_KEY = 'lating.settings.v1';
+  const CACHE_KEY = 'lating.cache.v1';
+  const VERSION = window.LATING_APP_VERSION || '1.0.0';
+  const DEFAULT_API_BASE = window.LATING_API_BASE || '';
+
+  const isNative = typeof Capacitor !== 'undefined' && Capacitor.isNativePlatform && Capacitor.isNativePlatform();
+  const nativePlatform = isNative ? Capacitor.getPlatform() : 'web';
+
+  /** Доступ к нативному плагину Capacitor (без сборщика). */
+  function plugin(name) {
+    if (typeof Capacitor === 'undefined') throw new Error('Плагин доступен только в приложении');
+    if (Capacitor.Plugins && Capacitor.Plugins[name]) return Capacitor.Plugins[name];
+    return Capacitor.registerPlugin(name);
+  }
+
+  const stored = JSON.parse(localStorage.getItem(STORE_KEY) || '{}');
+  const settings = Object.assign({ apiBase: '', adminPin: '', deviceId: randomId() }, stored);
+  // Адрес, зашитый при сборке APK, имеет приоритет, если пользователь не переопределил его вручную.
+  if (!stored.apiBase && DEFAULT_API_BASE) settings.apiBase = DEFAULT_API_BASE;
+  saveSettings();
+
+  const state = {
+    config: null,
+    view: 'mark',
+    query: '',
+    suggestions: [],
+    selected: null, // { name, class }
+    report: null,
+    history: { period: 'day', date: todayIso(), month: todayIso().slice(0, 7), from: '', to: '', klass: '' },
+    dates: [],
+    busy: false,
+    online: navigator.onLine,
+    pending: JSON.parse(localStorage.getItem('lating.pending.v1') || '[]'),
+  };
+
+  const $ = (sel, root = document) => root.querySelector(sel);
+  const $$ = (sel, root = document) => Array.from(root.querySelectorAll(sel));
+
+  function randomId() {
+    return 'd-' + Math.random().toString(36).slice(2, 10) + Date.now().toString(36).slice(-4);
+  }
+
+  function saveSettings() {
+    localStorage.setItem(STORE_KEY, JSON.stringify(settings));
+  }
+
+  function apiUrl(path) {
+    const base = (settings.apiBase || '').replace(/\/+$/, '');
+    return base ? base + path : path;
+  }
+
+  async function api(path, options = {}) {
+    const headers = { ...(options.headers || {}) };
+    if (options.body && !headers['content-type']) headers['content-type'] = 'application/json';
+    if (settings.adminPin) headers['x-admin-pin'] = settings.adminPin;
+    const res = await fetch(apiUrl(path), { ...options, headers });
+    let data = null;
+    const text = await res.text();
+    try {
+      data = text ? JSON.parse(text) : null;
+    } catch {
+      data = { raw: text };
+    }
+    if (!res.ok) {
+      const err = new Error((data && data.error) || `Ошибка ${res.status}`);
+      err.status = res.status;
+      err.data = data;
+      throw err;
+    }
+    return data;
+  }
+
+  // ---------------------------------------------------------------------
+  // Утилиты
+  // ---------------------------------------------------------------------
+
+  function todayIso() {
+    const d = new Date();
+    const pad = (n) => String(n).padStart(2, '0');
+    return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+  }
+
+  const WEEKDAYS = ['вс', 'пн', 'вт', 'ср', 'чт', 'пт', 'сб'];
+  const MONTHS = ['января', 'февраля', 'марта', 'апреля', 'мая', 'июня', 'июля', 'августа', 'сентября', 'октября', 'ноября', 'декабря'];
+  const MONTHS_NOM = ['Январь', 'Февраль', 'Март', 'Апрель', 'Май', 'Июнь', 'Июль', 'Август', 'Сентябрь', 'Октябрь', 'Ноябрь', 'Декабрь'];
+
+  function parseIso(iso) {
+    const [y, m, d] = iso.split('-').map(Number);
+    return new Date(y, m - 1, d);
+  }
+
+  function fmtDateShort(iso) {
+    const [y, m, d] = iso.split('-');
+    return `${d}.${m}.${y}`;
+  }
+
+  function fmtDateLong(iso) {
+    const d = parseIso(iso);
+    return `${d.getDate()} ${MONTHS[d.getMonth()]} ${d.getFullYear()}`;
+  }
+
+  function fmtWeekday(iso) {
+    return WEEKDAYS[parseIso(iso).getDay()];
+  }
+
+  function plural(n, one, few, many) {
+    const a = Math.abs(n) % 100;
+    const b = a % 10;
+    if (a > 10 && a < 20) return many;
+    if (b > 1 && b < 5) return few;
+    if (b === 1) return one;
+    return many;
+  }
+
+  function initials(name) {
+    return name
+      .split(/\s+/)
+      .filter(Boolean)
+      .slice(0, 2)
+      .map((w) => w[0])
+      .join('');
+  }
+
+  function esc(s) {
+    return String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+  }
+
+  const iconCheck = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round"><path d="M20 6L9 17l-5-5"/></svg>';
+  const iconClock = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>';
+
+  let toastTimer = null;
+  function toast(text, kind = '') {
+    const el = $('#toast');
+    el.textContent = text;
+    el.className = 'toast' + (kind ? ' ' + kind : '');
+    el.hidden = false;
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => (el.hidden = true), 2800);
+  }
+
+  function setSync(status) {
+    const el = $('#sync-status');
+    el.className = 'clock-status ' + status;
+    el.title = { online: 'Данные синхронизированы', offline: 'Нет сети — работаем локально', syncing: 'Синхронизация…' }[status] || '';
+  }
+
+  function cacheSet(key, value) {
+    try {
+      const cache = JSON.parse(localStorage.getItem(CACHE_KEY) || '{}');
+      cache[key] = { value, at: Date.now() };
+      localStorage.setItem(CACHE_KEY, JSON.stringify(cache));
+    } catch {
+      /* переполнение кэша — не критично */
+    }
+  }
+
+  function cacheGet(key, maxAgeMs = 12 * 3600 * 1000) {
+    try {
+      const cache = JSON.parse(localStorage.getItem(CACHE_KEY) || '{}');
+      const hit = cache[key];
+      if (hit && Date.now() - hit.at < maxAgeMs) return hit.value;
+    } catch {
+      /* ignore */
+    }
+    return null;
+  }
+
+  // ---------------------------------------------------------------------
+  // Работа с API
+  // ---------------------------------------------------------------------
+
+  async function loadConfig() {
+    try {
+      const cfg = await api('/api/config');
+      state.config = cfg;
+      cacheSet('config', cfg);
+      setSync('online');
+    } catch (err) {
+      const cached = cacheGet('config', 7 * 24 * 3600 * 1000);
+      if (cached) state.config = cached;
+      setSync('offline');
+      if (!cached) console.warn('Конфигурация недоступна', err);
+    }
+    renderHeader();
+  }
+
+  async function loadToday() {
+    const date = (state.config && state.config.today) || todayIso();
+    try {
+      const data = await api(`/api/report?date=${date}`);
+      applyReport(data);
+      cacheSet('today:' + date, data);
+      setSync('online');
+    } catch (err) {
+      const cached = cacheGet('today:' + date);
+      if (cached) applyReport(cached);
+      setSync('offline');
+    }
+  }
+
+  function applyReport(data) {
+    state.report = data;
+    renderToday();
+    if (state.view === 'history' && state.history.period === 'day' && state.history.date === data.date) {
+      renderHistory(data);
+    }
+  }
+
+  async function loadHistory() {
+    const h = state.history;
+    const params = new URLSearchParams();
+    if (h.period === 'day') params.set('date', h.date);
+    else if (h.period === 'month') params.set('month', h.month);
+    else {
+      params.set('from', h.from || h.date);
+      params.set('to', h.to || h.date);
+    }
+    if (h.klass) params.set('class', h.klass);
+    try {
+      const data = await api('/api/report?' + params.toString());
+      cacheSet('report:' + params.toString(), data);
+      renderHistory(data);
+      setSync('online');
+    } catch (err) {
+      const cached = cacheGet('report:' + params.toString(), 7 * 24 * 3600 * 1000);
+      if (cached) renderHistory(cached);
+      else renderHistory({ rows: [], summary: { total: 0, students: 0, byClass: [], byDay: [] }, label: '', from: '', to: '' });
+      setSync('offline');
+      toast('Нет связи с сервером', 'error');
+    }
+  }
+
+  async function loadDates() {
+    try {
+      const data = await api('/api/dates');
+      state.dates = data.dates || [];
+      cacheSet('dates', state.dates, 7 * 24 * 3600 * 1000);
+    } catch {
+      state.dates = cacheGet('dates', 7 * 24 * 3600 * 1000) || [];
+    }
+    renderDateList();
+  }
+
+  async function searchStudents(q) {
+    if (!q || q.trim().length < 2) return [];
+    try {
+      const data = await api('/api/students?q=' + encodeURIComponent(q.trim()));
+      return data.students || [];
+    } catch {
+      return [];
+    }
+  }
+
+  async function submitCheckin() {
+    const nameInput = $('#name-input').value.trim();
+    if (!nameInput && !state.selected) {
+      toast('Введите фамилию и имя', 'error');
+      return;
+    }
+    const payload = {
+      name: state.selected ? state.selected.name : nameInput,
+      class: state.selected ? state.selected.class : $('#class-input').value.trim(),
+      deviceId: settings.deviceId,
+    };
+    if (state.busy) return;
+    setBusy(true);
+    try {
+      const data = await api('/api/checkins', { method: 'POST', body: JSON.stringify(payload) });
+      handleCheckinSuccess(data);
+      await loadToday();
+      await loadDates();
+    } catch (err) {
+      if (err.status === 422) {
+        // Новый ученик: нужен класс
+        showClassBlock(true);
+        $('#class-block').scrollIntoView({ behavior: 'smooth', block: 'center' });
+        toast('Укажите класс для нового ученика', 'error');
+        $('#class-input').focus();
+      } else if (!state.online || err.message === 'Failed to fetch' || err.name === 'TypeError') {
+        queuePending(payload);
+      } else {
+        toast(err.message || 'Не удалось отметить', 'error');
+      }
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  function queuePending(payload) {
+    state.pending.push({ ...payload, at: new Date().toISOString() });
+    localStorage.setItem('lating.pending.v1', JSON.stringify(state.pending));
+    showResult('info', 'Сохранено на телефоне', 'Нет связи с сервером. Отметка отправится автоматически, когда появится интернет.');
+    resetForm();
+    setSync('offline');
+  }
+
+  async function flushPending() {
+    if (!state.pending.length) return;
+    const remaining = [];
+    for (const item of state.pending) {
+      try {
+        await api('/api/checkins', { method: 'POST', body: JSON.stringify(item) });
+      } catch (err) {
+        if (err.status === 422) continue; // некорректный ввод — отбрасываем
+        remaining.push(item);
+      }
+    }
+    state.pending = remaining;
+    localStorage.setItem('lating.pending.v1', JSON.stringify(state.pending));
+    if (remaining.length === 0) {
+      setSync('online');
+      await loadToday();
+    }
+  }
+
+  function handleCheckinSuccess(data) {
+    const time = data.checkin ? data.checkin.time.slice(0, 5) : '—';
+    const who = `${esc(data.student.name)} · ${esc(data.student.class)}`;
+    if (data.alreadyMarked) {
+      showResult('info', 'Уже отмечен сегодня', `${who}<br>Первый раз отмечен в <span class="result-time">${time}</span>`);
+      toast('Уже отмечен сегодня');
+    } else {
+      const late = data.checkin && data.checkin.lateMinutes;
+      const extra = late && late > 0 ? ` Опоздание — ${late} ${plural(late, 'минута', 'минуты', 'минут')}.` : '';
+      showResult('success', data.isNew ? 'Ученик добавлен' : 'Отмечено', `${who}<br>Время — <span class="result-time">${time}</span>.${extra}`);
+      toast(`${data.student.name}: ${time}`);
+      if (navigator.vibrate) navigator.vibrate(25);
+    }
+    if (data.report) {
+      state.report = data.report;
+      renderToday();
+    }
+    resetForm();
+  }
+
+  function showResult(kind, title, html) {
+    const card = $('#result-card');
+    card.className = 'result ' + kind;
+    card.innerHTML = `
+      <div class="result-icon">${kind === 'success' ? iconCheck : iconClock}</div>
+      <div>
+        <div class="result-title">${esc(title)}</div>
+        <div class="result-text">${html}</div>
+      </div>`;
+    card.hidden = false;
+    card.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+  }
+
+  function setBusy(busy) {
+    state.busy = busy;
+    const btn = $('#submit-btn');
+    btn.disabled = busy || !canSubmit();
+    $('#submit-label').textContent = busy ? 'Отмечаем…' : 'Отметить приход';
+  }
+
+  function canSubmit() {
+    return Boolean(state.selected || $('#name-input').value.trim());
+  }
+
+  // ---------------------------------------------------------------------
+  // Отрисовка
+  // ---------------------------------------------------------------------
+
+  function renderHeader() {
+    const cfg = state.config;
+    $('#school-name').textContent = (cfg && cfg.schoolName) || 'Учёт опоздавших';
+    const date = (cfg && cfg.today) || todayIso();
+    $('#today-label').textContent = `${fmtDateLong(date)}, ${fmtWeekday(date)}`;
+    document.title = (cfg && cfg.schoolName) || 'Учёт опоздавших';
+  }
+
+  function renderClock() {
+    const now = new Date();
+    $('#clock').textContent = `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
+    const status = state.online ? 'Время определится автоматически' : 'Офлайн — время телефона, отправится позже';
+    $('#time-hint').textContent = status;
+  }
+
+  function renderToday() {
+    const report = state.report;
+    const rows = (report && report.rows) || [];
+    const tbody = $('#today-table tbody');
+    tbody.innerHTML = rows
+      .map(
+        (r, i) => `
+      <tr data-student="${r.studentId}">
+        <td class="num">${i + 1}</td>
+        <td class="nm"><div class="name-cell"><div class="avatar">${esc(initials(r.name))}</div><span>${esc(r.name)}</span></div></td>
+        <td class="cls">${esc(r.class)}</td>
+        <td class="time">${esc(r.time.slice(0, 5))}</td>
+      </tr>`,
+      )
+      .join('');
+    $('#today-empty').hidden = rows.length > 0;
+    $('#today-table').hidden = rows.length === 0;
+
+    const s = (report && report.summary) || { total: 0, students: 0, byClass: [] };
+    $('#today-stats').innerHTML = s.total
+      ? `<div class="stat"><b>${s.total}</b> ${plural(s.total, 'опоздание', 'опоздания', 'опозданий')}</div>
+         <div class="stat"><b>${s.students}</b> ${plural(s.students, 'ученик', 'ученика', 'учеников')}</div>
+         ${s.byClass
+           .slice(0, 4)
+           .map((c) => `<div class="stat">${esc(c.class)}<b>${c.count}</b></div>`)
+           .join('')}`
+      : '';
+  }
+
+  function renderHistory(data) {
+    state._lastHistory = data;
+    const rows = data.rows || [];
+    const s = data.summary || { total: 0, students: 0, byClass: [], byDay: [] };
+    $('#history-title').textContent = data.label || 'Отчёт';
+    $('#history-count').textContent = s.total;
+    $('#history-table').hidden = rows.length === 0;
+    $('#history-empty').hidden = rows.length > 0;
+
+    const tbody = $('#history-table tbody');
+    const multiDay = state.history.period !== 'day';
+    tbody.innerHTML = rows
+      .map(
+        (r, i) => `
+      <tr data-student="${r.studentId}">
+        <td class="num">${i + 1}</td>
+        <td class="nm">
+          <div class="name-cell"><div class="avatar">${esc(initials(r.name))}</div>
+            <div><div>${esc(r.name)}</div>${
+              multiDay ? `<div class="suggestion-class">${fmtDateShort(r.date)}, ${fmtWeekday(r.date)}</div>` : ''
+            }</div>
+          </div>
+        </td>
+        <td class="cls">${esc(r.class)}</td>
+        <td class="time">${esc(r.time.slice(0, 5))}</td>
+      </tr>`,
+      )
+      .join('');
+
+    const stats = [`<div class="stat"><b>${s.total}</b> ${plural(s.total, 'опоздание', 'опоздания', 'опозданий')}</div>`];
+    if (multiDay) {
+      stats.push(`<div class="stat"><b>${s.students}</b> ${plural(s.students, 'ученик', 'ученика', 'учеников')}</div>`);
+      if (s.byDay && s.byDay.length) stats.push(`<div class="stat">дней<b>${s.byDay.length}</b></div>`);
+    }
+    for (const c of (s.byClass || []).slice(0, 5)) {
+      stats.push(`<div class="stat">${esc(c.class)}<b>${c.count}</b></div>`);
+    }
+    $('#history-stats').innerHTML = stats.join('');
+    addClassFilters(s.byClass || []);
+  }
+
+  function addClassFilters(byClass) {
+    const box = $('#class-filter');
+    const current = state.history.klass;
+    box.innerHTML =
+      `<button class="seg ${current ? '' : 'is-active'}" data-class="">Все классы</button>` +
+      byClass.map((c) => `<button class="seg ${current === c.class ? 'is-active' : ''}" data-class="${esc(c.class)}">${esc(c.class)}</button>`).join('');
+  }
+
+  function renderDateList() {
+    const box = $('#date-list');
+    if (!state.dates.length) {
+      box.innerHTML = '<p class="hint">Пока нет дней с опозданиями</p>';
+      return;
+    }
+    box.innerHTML = state.dates
+      .slice(0, 60)
+      .map(
+        (d) => `
+      <button class="date-item" data-date="${esc(d.date)}">
+        <div>
+          <div class="d">${fmtDateShort(d.date)}</div>
+          <div class="w">${fmtWeekday(d.date)}</div>
+        </div>
+        <div class="c">${d.count}</div>
+      </button>`,
+      )
+      .join('');
+  }
+
+  function renderSuggestions() {
+    const box = $('#suggestions');
+    if (!state.suggestions.length || state.selected) {
+      box.hidden = true;
+      return;
+    }
+    box.hidden = false;
+    box.innerHTML = state.suggestions
+      .map(
+        (s) => `
+      <button class="suggestion" data-id="${s.id}" data-name="${esc(s.name)}" data-class="${esc(s.class)}">
+        <div class="avatar">${esc(initials(s.name))}</div>
+        <div class="suggestion-main">
+          <div class="suggestion-name">${esc(s.name)}</div>
+          <div class="suggestion-class">${esc(s.class)} класс</div>
+        </div>
+        ${s.seenToday ? '<span class="tag-done">Отмечен</span>' : ''}
+      </button>`,
+      )
+      .join('');
+  }
+
+  function showClassBlock(show) {
+    $('#class-block').hidden = !show;
+    $('#name-hint').textContent = show
+      ? 'Первый раз отмечается — введите класс. Больше вводить не придётся.'
+      : 'Новому ученику достаточно ввести фамилию, имя и класс — один раз.';
+  }
+
+  function selectStudent(name, cls) {
+    state.selected = { name, class: cls || '' };
+    state.suggestions = [];
+    renderSuggestions();
+    $('#suggestions').hidden = true;
+    $('#name-input').value = name;
+    showClassBlock(false);
+    const chip = $('#selected-chip');
+    chip.hidden = false;
+    chip.innerHTML = `
+      <div class="avatar">${esc(initials(name))}</div>
+      <div class="selected-main">
+        <div class="selected-name">${esc(name)}</div>
+        <div class="selected-meta">${cls ? esc(cls) + ' класс · класс определён автоматически' : 'Класс определится автоматически'}</div>
+      </div>
+      <button class="selected-clear" id="deselect" aria-label="Сбросить">×</button>`;
+    $('#submit-btn').disabled = false;
+    $('#class-input').value = cls || '';
+  }
+
+  function resetForm() {
+    state.selected = null;
+    state.suggestions = [];
+    $('#name-input').value = '';
+    $('#class-input').value = '';
+    $('#suggestions').hidden = true;
+    $('#selected-chip').hidden = true;
+    showClassBlock(false);
+    $('#submit-btn').disabled = true;
+    $('#clear-name').hidden = true;
+    $('#name-input').focus();
+  }
+
+  function setView(view) {
+    state.view = view;
+    $$('.tab[data-view]').forEach((t) => {
+      const active = t.dataset.view === view;
+      t.classList.toggle('is-active', active);
+      t.setAttribute('aria-selected', String(active));
+    });
+    $('#view-mark').hidden = view !== 'mark';
+    $('#view-history').hidden = view !== 'history';
+    if (view === 'history') {
+      if (state.history.period === 'day' && state.history.date === state.report?.date && state.report) {
+        renderHistory(state.report);
+      } else {
+        loadHistory();
+      }
+      loadDates();
+    } else {
+      loadToday();
+    }
+  }
+
+  // ---------------------------------------------------------------------
+  // Экспорт отчёта
+  // ---------------------------------------------------------------------
+
+  const WEEKDAYS_FULL = ['Вс', 'Пн', 'Вт', 'Ср', 'Чт', 'Пт', 'Сб'];
+
+  function reportRowsToMatrix(data) {
+    const multiDay = state.history.period !== 'day';
+    const head = multiDay
+      ? ['№', 'Дата', 'День', 'Фамилия и имя', 'Класс', 'Время']
+      : ['№', 'Фамилия и имя', 'Класс', 'Время'];
+    const rows = (data.rows || []).map((r, i) => {
+      const time = r.time.slice(0, 5);
+      return multiDay
+        ? [i + 1, fmtDateShort(r.date), WEEKDAYS_FULL[parseIso(r.date).getDay()], r.name, r.class, time]
+        : [i + 1, r.name, r.class, time];
+    });
+    return { head, rows };
+  }
+
+  function csvEscape(v) {
+    const s = String(v ?? '');
+    return /["\n\r;]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s;
+  }
+
+  function buildCsv(data) {
+    const { head, rows } = reportRowsToMatrix(data);
+    const school = (state.config && state.config.schoolName) || 'Школа';
+    const lines = [
+      [`${school} — опоздания`],
+      [data.label || ''],
+      [`Всего: ${rows.length}`],
+      [],
+      head,
+      ...rows,
+    ];
+    return '\uFEFF' + lines.map((r) => r.map(csvEscape).join(';')).join('\r\n') + '\r\n';
+  }
+
+  function reportFileName(data, ext) {
+    const school = ((state.config && state.config.schoolName) || 'Школа').replace(/[\\/:*?"<>|]/g, '').trim();
+    const scope =
+      state.history.period === 'day'
+        ? fmtDateShort(data.date || state.history.date).replace(/\./g, '-')
+        : state.history.period === 'month'
+          ? state.history.month
+          : `${state.history.from}_${state.history.to}`;
+    return `${school} - опоздания - ${scope}.${ext}`;
+  }
+
+  async function downloadCsv() {
+    const data = state._lastHistory;
+    if (!data || !(data.rows || []).length) {
+      toast('Нет данных для выгрузки', 'error');
+      return;
+    }
+    const csv = buildCsv(data);
+    const filename = reportFileName(data, 'csv');
+    try {
+      if (isNative) {
+        const Filesystem = plugin('Filesystem');
+        const Share = plugin('Share');
+        const saved = await Filesystem.writeFile({
+          path: `Download/${filename}`,
+          data: csv,
+          directory: 'EXTERNAL_STORAGE',
+          encoding: 'utf8',
+        });
+        toast('Файл сохранён в Загрузки');
+        if (Share && (await Share.canShare()).value) {
+          await Share.share({ title: filename, url: saved.uri });
+        }
+        return;
+      }
+      if (navigator.canShare && typeof File !== 'undefined') {
+        const file = new File([csv], filename, { type: 'text/csv;charset=utf-8' });
+        if (navigator.canShare({ files: [file] })) {
+          await navigator.share({ files: [file], title: filename });
+          return;
+        }
+      }
+      const blob = new Blob([csv], { type: 'text/csv;charset=utf-8' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = filename;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 4000);
+      toast('Отчёт скачан');
+    } catch (err) {
+      if (err && /cancel/i.test(err.message || '')) return;
+      console.error(err);
+      toast('Не удалось сохранить файл', 'error');
+    }
+  }
+
+  async function shareCsv() {
+    const data = state._lastHistory;
+    if (!data || !(data.rows || []).length) {
+      toast('Нет данных для отправки', 'error');
+      return;
+    }
+    const csv = buildCsv(data);
+    const filename = reportFileName(data, 'csv');
+    const text = buildTextReport(data);
+    try {
+      if (isNative) {
+        const Filesystem = plugin('Filesystem');
+        const Share = plugin('Share');
+        const saved = await Filesystem.writeFile({
+          path: `Download/${filename}`,
+          data: csv,
+          directory: 'EXTERNAL_STORAGE',
+          encoding: 'utf8',
+        });
+        await Share.share({ title: filename, text, url: saved.uri, dialogTitle: 'Поделиться отчётом' });
+        return;
+      }
+      if (navigator.canShare && typeof File !== 'undefined') {
+        const file = new File([csv], filename, { type: 'text/csv;charset=utf-8' });
+        if (navigator.canShare({ files: [file] })) {
+          await navigator.share({ files: [file], text, title: filename });
+          return;
+        }
+      }
+      if (navigator.share) {
+        await navigator.share({ title: filename, text });
+        return;
+      }
+      // WhatsApp Web — запасной вариант
+      const wa = 'https://wa.me/?text=' + encodeURIComponent(text);
+      window.open(wa, '_blank');
+    } catch (err) {
+      if (err && /cancel/i.test(err.message || '')) return;
+      toast('Не удалось поделиться', 'error');
+    }
+  }
+
+  function buildTextReport(data) {
+    const { head, rows } = reportRowsToMatrix(data);
+    const school = (state.config && state.config.schoolName) || 'Школа';
+    const lines = [`*${school}* — опоздания`, data.label || '', `Всего: ${rows.length}`, ''];
+    rows.forEach((r) => {
+      const tail = r.slice(1).join(', ');
+      lines.push(`${r[0]}. ${tail}`);
+    });
+    return lines.join('\n');
+  }
+
+  async function mailCsv() {
+    const data = state._lastHistory;
+    if (!data || !(data.rows || []).length) {
+      toast('Нет данных для отправки', 'error');
+      return;
+    }
+    const school = (state.config && state.config.schoolName) || 'Школа';
+    const subject = `${school} — опоздания — ${data.label || ''}`;
+    const body = buildTextReport(data) + '\n\nCSV-файл приложите из загрузок (кнопка «Скачать CSV»).';
+    window.location.href = `mailto:?subject=${encodeURIComponent(subject)}&body=${encodeURIComponent(body)}`;
+  }
+
+  // ---------------------------------------------------------------------
+  // Карточка ученика
+  // ---------------------------------------------------------------------
+
+  async function openStudent(id) {
+    const sheet = $('#student-sheet');
+    const content = $('#student-content');
+    content.innerHTML = '<p class="hint">Загрузка…</p>';
+    sheet.hidden = false;
+    try {
+      const data = await api('/api/students/' + id);
+      renderStudent(data);
+    } catch {
+      content.innerHTML = '<p class="hint error">Не удалось загрузить данные ученика</p>';
+    }
+  }
+
+  function renderStudent(data) {
+    const s = data.student;
+    const rows = data.checkins || [];
+    $('#student-title').textContent = 'Ученик';
+    const content = $('#student-content');
+    content.innerHTML = `
+      <div class="student-head">
+        <div class="avatar">${esc(initials(s.name))}</div>
+        <div>
+          <h3>${esc(s.name)}</h3>
+          <div class="meta">${esc(s.class)} класс · всего опозданий: ${rows.length}</div>
+        </div>
+      </div>
+      <div class="student-edit">
+        <input type="text" id="edit-class" value="${esc(s.class)}" placeholder="Класс" aria-label="Класс">
+        <button class="btn btn-ghost" id="save-class">Сохранить</button>
+      </div>
+      <div class="timeline">
+        ${rows.length ? '' : '<p class="hint">Опозданий нет</p>'}
+        ${rows
+          .map(
+            (r) => `
+          <div class="tl-item">
+            <div class="tl-dot"></div>
+            <div class="tl-date">${fmtDateShort(r.date)}, ${fmtWeekday(r.date)}</div>
+            <div class="tl-time">${esc(r.time.slice(0, 5))}</div>
+            <button class="tl-del" data-checkin="${r.id ?? ''}" title="Отменить отметку">×</button>
+          </div>`,
+          )
+          .join('')}
+      </div>`;
+
+    $('#save-class').addEventListener('click', async () => {
+      try {
+        await api('/api/students/' + s.id, { method: 'PUT', body: JSON.stringify({ class: $('#edit-class').value }) });
+        toast('Класс обновлён');
+        await openStudent(s.id);
+        await loadToday();
+      } catch (err) {
+        toast(err.message, 'error');
+      }
+    });
+
+    $$('.tl-del', content).forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        const checkinId = btn.dataset.checkin;
+        if (!checkinId) {
+          toast('Отмена требует PIN', 'error');
+          return;
+        }
+        if (!confirm('Отменить эту отметку?')) return;
+        try {
+          await api('/api/checkins/' + checkinId, { method: 'DELETE' });
+          toast('Отметка отменена');
+          await openStudent(s.id);
+          await loadToday();
+        } catch (err) {
+          toast(err.message, 'error');
+        }
+      });
+    });
+  }
+
+  // ---------------------------------------------------------------------
+  // События
+  // ---------------------------------------------------------------------
+
+  let searchTimer = null;
+
+  function bindEvents() {
+    // поиск
+    const nameInput = $('#name-input');
+    nameInput.addEventListener('input', () => {
+      const q = nameInput.value;
+      $('#clear-name').hidden = !q;
+      state.suggestions = [];
+      renderSuggestions();
+      if (state.selected) {
+        state.selected = null;
+        $('#selected-chip').hidden = true;
+      }
+      showClassBlock(false);
+      clearTimeout(searchTimer);
+      if (q.trim().length < 2) {
+        updateSubmitState();
+        return;
+      }
+      searchTimer = setTimeout(async () => {
+        const items = await searchStudents(q);
+        if (nameInput.value !== q) return;
+        state.suggestions = items;
+        renderSuggestions();
+        // Если точного совпадения нет и ввод похож на новое ФИО — подсказываем класс
+        if (!items.length && q.trim().split(/\s+/).length >= 2) showClassBlock(true);
+      }, 220);
+      updateSubmitState();
+    });
+
+    nameInput.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        if (state.suggestions.length) {
+          const first = state.suggestions[0];
+          selectStudent(first.name, first.class);
+          return;
+        }
+        submitCheckin();
+      }
+    });
+
+    $('#clear-name').addEventListener('click', () => {
+      resetForm();
+      updateSubmitState();
+    });
+
+    $('#suggestions').addEventListener('click', (e) => {
+      const btn = e.target.closest('.suggestion');
+      if (!btn) return;
+      selectStudent(btn.dataset.name, btn.dataset.class);
+    });
+
+    $('#selected-chip').addEventListener('click', (e) => {
+      if (e.target.id === 'deselect') {
+        resetForm();
+        updateSubmitState();
+      }
+    });
+
+    $('#class-input').addEventListener('input', updateSubmitState);
+    $('#class-input').addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        submitCheckin();
+      }
+    });
+
+    $('#class-chips').addEventListener('click', (e) => {
+      const chip = e.target.closest('.chip');
+      if (!chip) return;
+      $('#class-input').value = chip.dataset.cls;
+      $$('.chip').forEach((c) => c.classList.toggle('is-active', c === chip));
+      updateSubmitState();
+    });
+
+    $('#submit-btn').addEventListener('click', submitCheckin);
+    $('#refresh-btn').addEventListener('click', async () => {
+      await loadConfig();
+      await loadToday();
+      toast('Обновлено');
+    });
+
+    // табы
+    $$('.tab[data-view]').forEach((t) => t.addEventListener('click', () => setView(t.dataset.view)));
+
+    // таблица сегодня — карточка ученика
+    $('#today-table').addEventListener('click', (e) => {
+      const tr = e.target.closest('tr[data-student]');
+      if (tr) openStudent(tr.dataset.student);
+    });
+    $('#history-table').addEventListener('click', (e) => {
+      const tr = e.target.closest('tr[data-student]');
+      if (tr) openStudent(tr.dataset.student);
+    });
+
+    // история: период
+    $$('.seg[data-period]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        state.history.period = btn.dataset.period;
+        $$('.seg[data-period]').forEach((b) => b.classList.toggle('is-active', b === btn));
+        $('#history-date').hidden = btn.dataset.period !== 'day';
+        $('#history-month').hidden = btn.dataset.period !== 'month';
+        $('#history-range').hidden = btn.dataset.period !== 'range';
+        if (btn.dataset.period === 'range' && !state.history.from) {
+          state.history.from = state.history.date;
+          state.history.to = todayIso();
+          $('#range-from').value = state.history.from;
+          $('#range-to').value = state.history.to;
+        }
+        loadHistory();
+      });
+    });
+
+    $('#history-date').addEventListener('change', (e) => {
+      state.history.date = e.target.value || todayIso();
+      loadHistory();
+    });
+    $('#history-month').addEventListener('change', (e) => {
+      state.history.month = e.target.value || todayIso().slice(0, 7);
+      loadHistory();
+    });
+    $('#range-from').addEventListener('change', (e) => {
+      state.history.from = e.target.value;
+      loadHistory();
+    });
+    $('#range-to').addEventListener('change', (e) => {
+      state.history.to = e.target.value;
+      loadHistory();
+    });
+
+    $('#class-filter').addEventListener('click', (e) => {
+      const btn = e.target.closest('.seg[data-class]');
+      if (!btn) return;
+      state.history.klass = btn.dataset.class;
+      $$('.seg[data-class]').forEach((b) => b.classList.toggle('is-active', b === btn));
+      loadHistory();
+    });
+
+    $('#date-list').addEventListener('click', (e) => {
+      const btn = e.target.closest('.date-item');
+      if (!btn) return;
+      state.history.period = 'day';
+      state.history.date = btn.dataset.date;
+      $$('.seg[data-period]').forEach((b) => b.classList.toggle('is-active', b.dataset.period === 'day'));
+      $('#history-date').hidden = false;
+      $('#history-month').hidden = true;
+      $('#history-range').hidden = true;
+      $('#history-date').value = btn.dataset.date;
+      loadHistory();
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    });
+
+    $('#btn-download').addEventListener('click', downloadCsv);
+    $('#btn-share').addEventListener('click', shareCsv);
+    $('#btn-mail').addEventListener('click', mailCsv);
+
+    // настройки
+    $('#open-settings').addEventListener('click', openSettings);
+    $('#save-settings').addEventListener('click', () => {
+      settings.apiBase = $('#api-base').value.trim();
+      settings.adminPin = $('#admin-pin').value.trim();
+      saveSettings();
+      $('#settings-sheet').hidden = true;
+      toast('Настройки сохранены');
+      init(true);
+    });
+    $$('[data-close]').forEach((el) =>
+      el.addEventListener('click', () => {
+        el.closest('.sheet').hidden = true;
+      }),
+    );
+
+    // сеть / онлайн-статус
+    window.addEventListener('online', async () => {
+      state.online = true;
+      setSync('syncing');
+      await flushPending();
+      await loadConfig();
+      await loadToday();
+      if (state.view === 'history') await loadHistory();
+    });
+    window.addEventListener('offline', () => {
+      state.online = false;
+      setSync('offline');
+    });
+
+    document.addEventListener('visibilitychange', async () => {
+      if (document.visibilityState === 'visible') {
+        await flushPending();
+        if (state.view === 'mark') await loadToday();
+      }
+    });
+  }
+
+  function updateSubmitState() {
+    $('#submit-btn').disabled = state.busy || !canSubmit();
+  }
+
+  function openSettings() {
+    $('#api-base').value = settings.apiBase;
+    $('#admin-pin').value = settings.adminPin;
+    const cfg = state.config || {};
+    const url = isNative ? settings.apiBase || 'не задан' : location.origin;
+    $('#about-block').innerHTML = `
+      <dl>
+        <dt>Версия</dt><dd>${VERSION}</dd>
+        <dt>Платформа</dt><dd>${esc(nativePlatform)}</dd>
+        <dt>Сервер</dt><dd>${esc(url)}</dd>
+        <dt>Часовой пояс</dt><dd>${esc(cfg.timeZone || '—')}</dd>
+        <dt>Защита PIN</dt><dd>${cfg.adminPinRequired ? 'включена' : 'выключена'}</dd>
+        <dt>В очереди</dt><dd>${state.pending.length}</dd>
+      </dl>`;
+    $('#settings-sheet').hidden = false;
+  }
+
+  function renderClassChips() {
+    const box = $('#class-chips');
+    const classes = [];
+    for (let n = 1; n <= 11; n++) classes.push(String(n) + 'А', String(n) + 'Б');
+    box.innerHTML = classes.map((c) => `<button class="chip" data-cls="${c}">${c}</button>`).join('');
+  }
+
+  // ---------------------------------------------------------------------
+  // Запуск
+  // ---------------------------------------------------------------------
+
+  async function init(force = false) {
+    setView('mark');
+    if (force) state.config = null;
+    await loadConfig();
+    const today = (state.config && state.config.today) || todayIso();
+    state.history.date = today;
+    state.history.month = today.slice(0, 7);
+    $('#history-date').value = today;
+    $('#history-month').value = today.slice(0, 7);
+    await loadToday();
+    await flushPending();
+    renderClock();
+    updateSubmitState();
+    setSync(state.online ? 'online' : 'offline');
+    $('#version-label').textContent = 'v' + VERSION;
+    if (!isNative && 'serviceWorker' in navigator) {
+      navigator.serviceWorker.register('sw.js').catch(() => {});
+    }
+  }
+
+  renderClassChips();
+  bindEvents();
+  init();
+
+  setInterval(renderClock, 1000 * 15);
+  renderClock();
+})();

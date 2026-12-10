@@ -1,0 +1,161 @@
+name: Build Android APK
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'web/**'
+      - 'android/**'
+      - 'capacitor.config.json'
+      - 'package.json'
+      - 'scripts/**'
+      - '.github/workflows/build-apk.yml'
+  workflow_dispatch:
+    inputs:
+      api_base:
+        description: 'Адрес API (https://…workers.dev). Пусто — взять из переменной API_BASE_URL'
+        required: false
+        type: string
+
+concurrency:
+  group: build-apk
+  cancel-in-progress: true
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+
+      - uses: android-actions/setup-android@v3
+
+      - run: npm ci
+
+      - name: Иконки и splash
+        run: node scripts/make-icons.mjs
+
+      - name: Адрес API
+        env:
+          API_BASE_INPUT: ${{ inputs.api_base }}
+          API_BASE_VAR: ${{ vars.API_BASE_URL }}
+        run: |
+          BASE="$API_BASE_INPUT"
+          if [ -z "$BASE" ]; then BASE="$API_BASE_VAR"; fi
+          if [ -z "$BASE" ]; then
+            echo "::warning::API_BASE_URL не задан — приложение запустится без адреса сервера (его можно ввести в настройках)"
+          fi
+          node scripts/set-api-base.mjs "$BASE"
+          cat web/config.js
+
+      - name: Синхронизация веб-части с Android
+        run: npx cap sync android
+
+      - name: Подпись (ключ из секретов, иначе debug-подпись)
+        id: signing
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          if [ -n "$KEYSTORE_BASE64" ]; then
+            echo "$KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/release.keystore"
+            {
+              echo "KEYSTORE_FILE=$RUNNER_TEMP/release.keystore"
+              echo "KEYSTORE_PASSWORD=$KEYSTORE_PASSWORD"
+              echo "KEY_ALIAS=$KEY_ALIAS"
+              echo "KEY_PASSWORD=$KEY_PASSWORD"
+            } >> "$GITHUB_ENV"
+            echo "signed=true" >> "$GITHUB_OUTPUT"
+            echo "✓ Сборка будет подписана release-ключом"
+          else
+            echo "signed=false" >> "$GITHUB_OUTPUT"
+            echo "::warning::Секрет KEYSTORE_BASE64 не задан — APK подписан debug-ключом (для установки на телефон подходит)"
+          fi
+
+      - name: Сборка APK
+        working-directory: android
+        run: |
+          chmod +x gradlew
+          ./gradlew assembleRelease assembleDebug --no-daemon --stacktrace \
+            -PAPP_VERSION_CODE=${{ github.run_number }} \
+            -PAPP_VERSION_NAME=1.0.${{ github.run_number }}
+
+      - name: Подготовить артефакты
+        id: artifacts
+        run: |
+          mkdir -p dist
+          VERSION="1.0.${{ github.run_number }}"
+          RELEASE=$(find android/app/build/outputs/apk/release -name '*.apk' | head -1)
+          DEBUG=$(find android/app/build/outputs/apk/debug -name '*.apk' | head -1)
+          NAME="lating-tracker-$VERSION"
+          if [ -n "$RELEASE" ]; then
+            cp "$RELEASE" "dist/$NAME.apk"
+          elif [ -n "$DEBUG" ]; then
+            cp "$DEBUG" "dist/$NAME.apk"
+          else
+            echo "::error::APK не найден"; exit 1
+          fi
+          if [ -n "$DEBUG" ]; then cp "$DEBUG" "dist/$NAME-debug.apk"; fi
+          ls -lh dist
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "apk=dist/$NAME.apk" >> "$GITHUB_OUTPUT"
+          echo "name=$NAME" >> "$GITHUB_OUTPUT"
+
+      - name: Загрузить APK в артефакты сборки
+        uses: actions/upload-artifact@v4
+        with:
+          name: lating-tracker-apk
+          path: dist/*.apk
+          retention-days: 90
+          if-no-files-found: error
+
+      - name: Создать Release с APK
+        if: github.ref == 'refs/heads/main'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v${{ steps.artifacts.outputs.version }}
+          name: Lating Tracker v${{ steps.artifacts.outputs.version }}
+          body: |
+            ## Учёт опоздавших — сборка ${{ github.run_number }}
+
+            📱 **Скачать приложение:** файл `${{ steps.artifacts.outputs.name }}.apk` ниже.
+            Установите на Android (разрешите установку из этого источника).
+
+            🌐 Веб-версия: ${{ vars.API_BASE_URL || '—' }}
+
+            ### Что нового
+            Сборка создана из коммита `${{ github.sha }}`.
+          files: dist/*.apk
+          generate_release_notes: false
+          make_latest: true
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Итог сборки
+        run: |
+          URL="https://github.com/${{ github.repository }}/releases/download/v${{ steps.artifacts.outputs.version }}/${{ steps.artifacts.outputs.name }}.apk"
+          {
+            echo "### 📱 APK готов"
+            echo ""
+            echo "**Прямая ссылка:** $URL"
+            echo ""
+            echo "**Страница релизов:** https://github.com/${{ github.repository }}/releases"
+            echo ""
+            echo "**Веб-версия:** ${{ vars.API_BASE_URL || 'не задана' }}"
+            echo ""
+            echo "Подпись: ${{ steps.signing.outputs.signed == 'true' && 'release-ключ' || 'debug-ключ' }}"
+          } >> "$GITHUB_STEP_SUMMARY"
