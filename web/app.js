@@ -1064,13 +1064,27 @@
     openSheet('settings-sheet');
   }
 
+  /**
+   * Список классов школы: 1–10 — А, Б, В, Г; 11 — только А, Б, В.
+   * Сгруппирован по параллелям, чтобы на телефоне и планшете было удобно выбирать.
+   */
+  const CLASS_PARALLELS = Array.from({ length: 11 }, (_, i) => i + 1);
+  const CLASS_LETTERS = ['А', 'Б', 'В', 'Г'];
+
+  function classesForParallel(n) {
+    return CLASS_LETTERS.filter((letter) => !(n === 11 && letter === 'Г')).map((letter) => `${n}${letter}`);
+  }
+
   function renderClassChips() {
     const box = $('#class-chips');
-    const classes = [];
-    for (let n = 1; n <= 11; n++) classes.push(String(n) + 'А', String(n) + 'Б');
     box.innerHTML =
-      '<span class="chips-label">Быстрый выбор:</span>' +
-      classes.map((c) => `<button type="button" class="chip" data-cls="${c}">${c}</button>`).join('');
+      '<span class="chips-label">Быстрый выбор класса:</span>' +
+      CLASS_PARALLELS.map(
+        (n) =>
+          `<div class="chip-row"><span class="chip-row-num">${n}</span>${classesForParallel(n)
+            .map((c) => `<button type="button" class="chip" data-cls="${c}">${c}</button>`)
+            .join('')}</div>`,
+      ).join('');
     syncClassChips();
   }
 
