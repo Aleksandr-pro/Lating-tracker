@@ -9,8 +9,12 @@
  * Если переменных окружения нет (локальный запуск) — ничего не меняет.
  */
 import { readFileSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
 
-const CONFIG = 'wrangler.jsonc';
+// Конфиг может лежать не в текущем каталоге — учитываем WRANGLER_CONFIG_DIR.
+const CONFIG = process.env.WRANGLER_CONFIG_DIR
+  ? join(process.env.WRANGLER_CONFIG_DIR, 'wrangler.jsonc')
+  : 'wrangler.jsonc';
 const PLACEHOLDER = '00000000-0000-0000-0000-000000000000';
 
 const token = process.env.CLOUDFLARE_API_TOKEN;
