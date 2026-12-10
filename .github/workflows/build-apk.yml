@@ -74,27 +74,24 @@ jobs:
       - name: Синхронизация веб-части с Android
         run: npx cap sync android
 
-      - name: Подпись (ключ из секретов, иначе debug-подпись)
+      - name: Подпись (постоянный ключ проекта)
         id: signing
         env:
           KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
-          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
-          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
-          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: |
-          if [ -n "$KEYSTORE_BASE64" ]; then
-            echo "$KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/release.keystore"
-            {
-              echo "KEYSTORE_FILE=$RUNNER_TEMP/release.keystore"
-              echo "KEYSTORE_PASSWORD=$KEYSTORE_PASSWORD"
-              echo "KEY_ALIAS=$KEY_ALIAS"
-              echo "KEY_PASSWORD=$KEY_PASSWORD"
-            } >> "$GITHUB_ENV"
+          # Ключ подписи уже лежит в проекте: android/keystore/lating-release.jks
+          # поэтому все сборки подписаны одинаково и обновления ставятся поверх.
+          if [ -f android/keystore/lating-release.jks ]; then
             echo "signed=true" >> "$GITHUB_OUTPUT"
-            echo "✓ Сборка будет подписана release-ключом"
+            echo "✓ Подпись постоянным ключом проекта"
+          elif [ -n "$KEYSTORE_BASE64" ]; then
+            echo "$KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/release.keystore"
+            echo "KEYSTORE_FILE=$RUNNER_TEMP/release.keystore" >> "$GITHUB_ENV"
+            echo "signed=true" >> "$GITHUB_OUTPUT"
+            echo "✓ Подпись ключом из секрета"
           else
             echo "signed=false" >> "$GITHUB_OUTPUT"
-            echo "::warning::Секрет KEYSTORE_BASE64 не задан — APK подписан debug-ключом (для установки на телефон подходит)"
+            echo "::warning::Ключ не найден — APK подписан debug-ключом"
           fi
 
       - name: Сборка APK

@@ -283,34 +283,106 @@ export interface CheckinReportRow {
   method: string;
 }
 
+export interface ClassStat {
+  class: string;
+  count: number;
+  /** Сколько разных учеников класса опоздало */
+  students: number;
+}
+
+export interface TopStudent {
+  studentId: number;
+  name: string;
+  class: string;
+  count: number;
+  /** Среднее время опоздания в минутах (если задано начало уроков) */
+  avgLateMinutes: number | null;
+  lastDate: string;
+}
+
 export interface ReportSummary {
   date?: string;
   from: string;
   to: string;
   total: number;
   students: number;
-  byClass: { class: string; count: number }[];
+  byClass: ClassStat[];
   byDay: { date: string; count: number }[];
+  /** Топ опоздавших за период (по умолчанию 10) */
+  topStudents: TopStudent[];
 }
 
-export function buildSummary(rows: CheckinReportRow[], from: string, to: string, date?: string): ReportSummary {
-  const byClassMap = new Map<string, number>();
+export function buildSummary(
+  rows: CheckinReportRow[],
+  from: string,
+  to: string,
+  date?: string,
+  topLimit = 10,
+): ReportSummary {
+  const byClassMap = new Map<string, { count: number; students: Set<number> }>();
   const byDayMap = new Map<string, number>();
-  const students = new Set<number>();
+  const byStudentMap = new Map<
+    number,
+    { name: string; class: string; count: number; lateSum: number; lateCount: number; lastDate: string }
+  >();
+
   for (const r of rows) {
-    byClassMap.set(r.class, (byClassMap.get(r.class) ?? 0) + 1);
+    const cls = byClassMap.get(r.class) ?? { count: 0, students: new Set<number>() };
+    cls.count += 1;
+    cls.students.add(r.student_id);
+    byClassMap.set(r.class, cls);
+
     byDayMap.set(r.local_date, (byDayMap.get(r.local_date) ?? 0) + 1);
-    students.add(r.student_id);
+
+    const st = byStudentMap.get(r.student_id) ?? {
+      name: r.name,
+      class: r.class,
+      count: 0,
+      lateSum: 0,
+      lateCount: 0,
+      lastDate: r.local_date,
+    };
+    st.count += 1;
+    if (typeof r.late_minutes === 'number') {
+      st.lateSum += r.late_minutes;
+      st.lateCount += 1;
+    }
+    if (r.local_date > st.lastDate) st.lastDate = r.local_date;
+    st.name = r.name;
+    st.class = r.class;
+    byStudentMap.set(r.student_id, st);
   }
+
+  const topStudents: TopStudent[] = [...byStudentMap.entries()]
+    .map(([studentId, st]) => ({
+      studentId,
+      name: st.name,
+      class: st.class,
+      count: st.count,
+      avgLateMinutes: st.lateCount ? Math.round(st.lateSum / st.lateCount) : null,
+      lastDate: st.lastDate,
+    }))
+    .sort(
+      (a, b) =>
+        b.count - a.count ||
+        a.class.localeCompare(b.class, 'ru', { numeric: true }) ||
+        a.name.localeCompare(b.name, 'ru'),
+    )
+    .slice(0, topLimit);
+
   return {
     ...(date ? { date } : {}),
     from,
     to,
     total: rows.length,
-    students: students.size,
+    students: byStudentMap.size,
     byClass: [...byClassMap.entries()]
-      .map(([cls, count]) => ({ class: cls, count }))
-      .sort((a, b) => a.class.localeCompare(b.class, 'ru', { numeric: true })),
+      .map(([cls, stat]) => ({ class: cls, count: stat.count, students: stat.students.size }))
+      .sort(
+        (a, b) =>
+          b.count - a.count || a.class.localeCompare(b.class, 'ru', { numeric: true }),
+      ),
     byDay: [...byDayMap.entries()].map(([d, count]) => ({ date: d, count })).sort((a, b) => a.date.localeCompare(b.date)),
+    topStudents,
   };
 }

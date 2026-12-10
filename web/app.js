@@ -213,6 +213,7 @@
       if (!cached) console.warn('Конфигурация недоступна', err);
     }
     renderHeader();
+    applyEditsPolicy();
   }
 
   async function loadToday() {
@@ -473,6 +474,52 @@
     }
     $('#history-stats').innerHTML = stats.join('');
     addClassFilters(s.byClass || []);
+    renderTopStudents(s.topStudents || []);
+    renderClassStats(s.byClass || [], s.total || 0);
+  }
+
+  /** Топ-10 опоздавших за выбранный период. */
+  function renderTopStudents(top) {
+    const list = $('#top-list');
+    list.innerHTML = top
+      .map(
+        (t, i) => `
+      <li class="top-item">
+        <span class="top-rank ${i < 3 ? 'is-top' : ''}">${i + 1}</span>
+        <button class="top-main" data-student="${t.studentId}" title="Открыть карточку">
+          <span class="top-name">${esc(t.name)}</span>
+          <span class="top-meta">${esc(t.class)}${t.avgLateMinutes !== null ? ` · в среднем +${t.avgLateMinutes} мин` : ''}</span>
+        </button>
+        <span class="top-count">${t.count}</span>
+      </li>`,
+      )
+      .join('');
+    list.hidden = top.length === 0;
+    $('#top-empty').hidden = top.length > 0;
+  }
+
+  /** Сводка по классам: количество отметок и сколько разных учеников. */
+  function renderClassStats(byClass, total) {
+    const box = $('#class-stats');
+    if (!byClass.length) {
+      box.innerHTML = '<p class="hint">Нет данных за период</p>';
+      return;
+    }
+    const max = byClass.reduce((m, c) => Math.max(m, c.count), 1);
+    box.innerHTML = byClass
+      .map((c) => {
+        const share = total ? Math.round((c.count / total) * 100) : 0;
+        return `
+        <button class="class-stat" data-class-filter="${esc(c.class)}">
+          <span class="class-stat-head">
+            <b>${esc(c.class)}</b>
+            <span>${c.count} ${plural(c.count, 'опоздание', 'опоздания', 'опозданий')} · ${c.students} ${plural(c.students, 'ученик', 'ученика', 'учеников')}</span>
+          </span>
+          <span class="class-stat-bar"><i style="width:${Math.round((c.count / max) * 100)}%"></i></span>
+          <span class="class-stat-share">${share}%</span>
+        </button>`;
+      })
+      .join('');
   }
 
   function addClassFilters(byClass) {
@@ -795,6 +842,7 @@
         <input type="text" id="edit-class" value="${esc(s.class)}" placeholder="Класс" aria-label="Класс">
         <button class="btn btn-ghost" id="save-class">Сохранить</button>
       </div>
+      <p class="hint" id="edits-off-hint" hidden>Правки отключены в настройках школы — отметки и классы менять нельзя.</p>
       <div class="timeline">
         ${rows.length ? '' : '<p class="hint">Опозданий нет</p>'}
         ${rows
@@ -809,6 +857,12 @@
           )
           .join('')}
       </div>`;
+
+    const editsAllowed = !state.config || state.config.editsAllowed !== false;
+    if (!editsAllowed) {
+      $('.student-edit', content)?.setAttribute('hidden', '');
+      $('#edits-off-hint').hidden = false;
+    }
 
     $('#save-class').addEventListener('click', async () => {
       try {
@@ -999,6 +1053,18 @@
       loadHistory();
     });
 
+    $('#top-list').addEventListener('click', (e) => {
+      const btn = e.target.closest('[data-student]');
+      if (btn) openStudent(btn.dataset.student);
+    });
+
+    $('#class-stats').addEventListener('click', (e) => {
+      const btn = e.target.closest('[data-class-filter]');
+      if (!btn) return;
+      state.history.klass = btn.dataset.classFilter;
+      loadHistory();
+    });
+
     $('#date-list').addEventListener('click', (e) => {
       const btn = e.target.closest('.date-item');
       if (!btn) return;
@@ -1022,6 +1088,30 @@
     $$('[data-close]').forEach((el) => el.addEventListener('click', closeSheets));
     document.addEventListener('keydown', (e) => {
       if (e.key === 'Escape') closeSheets();
+    });
+
+    $('#save-settings').addEventListener('click', async () => {
+      const btn = $('#save-settings');
+      btn.disabled = true;
+      try {
+        const payload = {
+          schoolName: $('#set-school-name').value.trim(),
+          lessonStart: $('#set-lesson-start').value || null,
+          lateAfterMin: $('#set-late-after').value === '' ? null : Number($('#set-late-after').value),
+          editsAllowed: $('#set-edits-allowed').checked,
+        };
+        const saved = await api('/api/settings', { method: 'PUT', body: JSON.stringify(payload) });
+        state.config = { ...(state.config || {}), ...saved, schoolName: saved.schoolName, editsAllowed: saved.editsAllowed };
+        renderHeader();
+        applyEditsPolicy();
+        closeSheets();
+        toast('Настройки сохранены');
+        await loadToday();
+      } catch (err) {
+        toast(err.message || 'Не удалось сохранить', 'error');
+      } finally {
+        btn.disabled = false;
+      }
     });
 
     // сеть / онлайн-статус
@@ -1050,8 +1140,28 @@
     $('#submit-btn').disabled = state.busy || !canSubmit();
   }
 
-  function openSettings() {
+  /** Включает/выключает элементы правок согласно настройке школы. */
+  function applyEditsPolicy() {
+    const allowed = !state.config || state.config.editsAllowed !== false;
+    document.body.classList.toggle('edits-disabled', !allowed);
+    const hint = $('#edits-off-hint');
+    if (hint) hint.hidden = allowed;
+  }
+
+  async function openSettings() {
     const cfg = state.config || {};
+    // Подставляем настройки школы с сервера (если ещё не загружены)
+    try {
+      const st = await api('/api/settings');
+      $('#set-school-name').value = st.schoolName || '';
+      $('#set-lesson-start').value = st.lessonStart || '';
+      $('#set-late-after').value = st.lateAfterMin ?? '';
+      $('#set-edits-allowed').checked = st.editsAllowed !== false;
+      if (state.config) state.config.editsAllowed = st.editsAllowed;
+    } catch {
+      $('#set-school-name').value = cfg.schoolName || '';
+      $('#set-edits-allowed').checked = cfg.editsAllowed !== false;
+    }
     const url = DEFAULT_API_BASE || (isNative ? 'не задан в сборке' : location.origin);
     $('#about-block').innerHTML = `
       <dl>

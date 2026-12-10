@@ -18,13 +18,20 @@ android {
     }
     signingConfigs {
         release {
-            // Подпись берётся из переменных окружения (GitHub Secrets) или gradle-свойств.
-            def storePath = System.getenv("KEYSTORE_FILE") ?: (project.hasProperty("KEYSTORE_FILE") ? KEYSTORE_FILE : null)
-            if (storePath && file(storePath).exists()) {
+            // Постоянный ключ подписи лежит в проекте (android/keystore), поэтому
+            // все сборки подписаны одинаково и обновления ставятся поверх без удаления.
+            // Пароли по умолчанию — из release-keystore.properties, при необходимости
+            // перекрываются переменными окружения (GitHub Secrets).
+            def props = new Properties()
+            def propsFile = rootProject.file('release-keystore.properties')
+            if (propsFile.exists()) props.load(new FileInputStream(propsFile))
+
+            def storePath = System.getenv("KEYSTORE_FILE") ?: rootProject.file("keystore/lating-release.jks").path
+            if (file(storePath).exists()) {
                 storeFile file(storePath)
-                storePassword System.getenv("KEYSTORE_PASSWORD") ?: KEYSTORE_PASSWORD
-                keyAlias System.getenv("KEY_ALIAS") ?: KEY_ALIAS
-                keyPassword System.getenv("KEY_PASSWORD") ?: KEY_PASSWORD
+                storePassword System.getenv("KEYSTORE_PASSWORD") ?: props.getProperty("storePassword")
+                keyAlias System.getenv("KEY_ALIAS") ?: props.getProperty("keyAlias")
+                keyPassword System.getenv("KEY_PASSWORD") ?: props.getProperty("keyPassword")
             }
         }
     }
@@ -33,8 +40,8 @@ android {
             minifyEnabled false
             shrinkResources false
             proguardFiles getDefaultProguardFile('proguard-android.txt'), 'proguard-rules.pro'
-            // Если release-ключ не задан — подписываем debug-ключом, чтобы APK ставился на телефон.
-            signingConfig System.getenv("KEYSTORE_FILE") ? signingConfigs.release : signingConfigs.debug
+            // Если ключ не найден — debug-подпись, чтобы APK всё равно устанавливался.
+            signingConfig file(rootProject.file("keystore/lating-release.jks")).exists() || System.getenv("KEYSTORE_FILE") ? signingConfigs.release : signingConfigs.debug
         }
         debug {
             versionNameSuffix "-debug"

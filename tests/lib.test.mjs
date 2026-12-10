@@ -86,11 +86,49 @@ test('buildSummary считает итоги', () => {
   const s = buildSummary(rows, '2026-12-10', '2026-12-11');
   assert.equal(s.total, 3);
   assert.equal(s.students, 2);
-  assert.deepEqual(s.byClass, [{ class: '8А', count: 3 }]);
+  assert.deepEqual(s.byClass, [{ class: '8А', count: 3, students: 2 }]);
   assert.deepEqual(s.byDay, [
     { date: '2026-12-10', count: 2 },
     { date: '2026-12-11', count: 1 },
   ]);
+});
+
+test('buildSummary: топ опоздавших и среднее опоздание', () => {
+  const rows = [
+    { id: 1, student_id: 1, name: 'Иванов Иван', class: '8А', local_date: '2026-12-10', local_time: '08:15:00', checked_at: '', late_minutes: 10, method: 'search' },
+    { id: 2, student_id: 2, name: 'Петров Петр', class: '8Б', local_date: '2026-12-10', local_time: '08:20:00', checked_at: '', late_minutes: 20, method: 'search' },
+    { id: 3, student_id: 1, name: 'Иванов Иван', class: '8А', local_date: '2026-12-11', local_time: '08:40:00', checked_at: '', late_minutes: 30, method: 'search' },
+    { id: 4, student_id: 1, name: 'Иванов Иван', class: '8А', local_date: '2026-12-11', local_time: '09:05:00', checked_at: '', late_minutes: 60, method: 'search' },
+  ];
+  const s = buildSummary(rows, '2026-12-10', '2026-12-11');
+  assert.equal(s.topStudents.length, 2);
+  assert.equal(s.topStudents[0].name, 'Иванов Иван');
+  assert.equal(s.topStudents[0].count, 3);
+  assert.equal(s.topStudents[0].avgLateMinutes, 33); // (10+30+60)/3 ≈ 33
+  assert.equal(s.topStudents[0].lastDate, '2026-12-11');
+  assert.deepEqual(s.byClass[0], { class: '8А', count: 3, students: 1 });
+  assert.equal(s.byClass[1].class, '8Б');
+});
+
+test('buildSummary: ограничение топа', () => {
+  const rows = Array.from({ length: 15 }, (_, i) => ({
+    id: i + 1,
+    student_id: i + 1,
+    name: `Ученик ${i + 1}`,
+    class: '9А',
+    local_date: '2026-12-10',
+    local_time: '08:30:00',
+    checked_at: '',
+    late_minutes: null,
+    method: 'search',
+  }));
+  assert.equal(buildSummary(rows, '2026-12-10', '2026-12-10').topStudents.length, 10);
+  assert.equal(buildSummary(rows, '2026-12-10', '2026-12-10', undefined, 5).topStudents.length, 5);
+});
+
+test('nameKey приводит к нижнему регистру и не зависит от порядка слов', () => {
+  assert.equal(nameKey('иВАНОВ Иван'), 'иван иванов'); // слова сортируются — ключ канонический
+  assert.equal(nameKey('  Иван   Иванов  '), 'иван иванов');
 });
 
 test('toCsv экранирует разделители и кавычки', () => {
