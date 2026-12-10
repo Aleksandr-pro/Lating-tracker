@@ -61,6 +61,21 @@ function badRequest(message: string, status = 400): Response {
   return json({ ok: false, error: message }, status);
 }
 
+/**
+ * D1-база может быть привязана под любым именем: DB (wrangler.jsonc),
+ * lating_bd (панель Cloudflare) и т.п. Берём первый биндинг, похожий на D1.
+ */
+function resolveDb(env: Env & Record<string, unknown>): D1Database | undefined {
+  const direct = (env as Record<string, unknown>).DB as D1Database | undefined;
+  if (direct && typeof direct.prepare === 'function') return direct;
+  const candidates: D1Database[] = [];
+  for (const value of Object.values(env)) {
+    const binding = value as D1Database | undefined;
+    if (binding && typeof binding === 'object' && typeof binding.prepare === 'function') candidates.push(binding);
+  }
+  return candidates[0];
+}
+
 function envInt(value: string | undefined, fallback: number): number {
   const n = Number(value);
   return Number.isFinite(n) ? n : fallback;
@@ -104,7 +119,7 @@ async function getSettings(db: D1Database): Promise<SettingsRow | null> {
 // ---------------------------------------------------------------------------
 
 async function handleConfig(env: Env): Promise<Response> {
-  const settings = await getSettings(env.DB);
+  const settings = await getSettings(env.db);
   const now = new Date();
   const local = localParts(now, tz(env));
   return json({
@@ -134,7 +149,7 @@ async function searchStudents(env: Env, query: string, limit = 12): Promise<Stud
   const date = todayInTz(tz(env));
   const key = nameKey(query);
   const like = `%${key.replace(/[%_]/g, '')}%`;
-  const stmt = env.DB.prepare(
+  const stmt = env.db.prepare(
     `SELECT s.id, s.name, s.class, s.last_seen_at AS lastSeenAt,
             EXISTS(
               SELECT 1 FROM checkins c
@@ -180,7 +195,7 @@ async function reportRows(
     where.push('s.id = ?');
     binds.push(opts.studentId);
   }
-  const res = await env.DB.prepare(
+  const res = await env.db.prepare(
     `SELECT c.id, c.student_id, s.name, s.class, c.local_date, c.local_time,
             c.checked_at, c.late_minutes, c.method
        FROM checkins c
@@ -289,14 +304,14 @@ async function handleCheckin(env: Env, request: Request): Promise<Response> {
   if (!parsed.valid || parsed.key.length < 3) {
     return badRequest('Укажите фамилию и имя (например: Иванов Иван)');
   }
-  const settings = await getSettings(env.DB);
+  const settings = await getSettings(env.db);
   const tzName = tz(env);
   const now = new Date();
   const local = localParts(now, tzName);
   const dedupe = envInt(env.DEDUPE_MINUTES, 0);
   const dayKey = dedupe > 0 ? `${local.date}#${Math.floor(local.minutes / dedupe)}` : local.date;
 
-  let student = await env.DB.prepare('SELECT id, name, class, created_at, last_seen_at FROM students WHERE name_key = ?')
+  let student = await env.db.prepare('SELECT id, name, class, created_at, last_seen_at FROM students WHERE name_key = ?')
     .bind(parsed.key)
     .first<StudentRow>();
   let isNew = false;
@@ -307,7 +322,7 @@ async function handleCheckin(env: Env, request: Request): Promise<Response> {
       return json({ ok: false, code: 'CLASS_REQUIRED', error: 'Новый ученик — укажите класс' }, 422);
     }
     const created = nowIso();
-    const ins = await env.DB.prepare(
+    const ins = await env.db.prepare(
       'INSERT INTO students (name, name_key, class, created_at, last_seen_at) VALUES (?, ?, ?, ?, ?) RETURNING id, name, class, created_at, last_seen_at',
     )
       .bind(parsed.fullName, parsed.key, cls, created, created)
@@ -318,7 +333,7 @@ async function handleCheckin(env: Env, request: Request): Promise<Response> {
     // Класс мог измениться (перевод в другой класс) — обновляем, но не требуем ввода.
     const cls = normalizeClass(body.class);
     if (cls !== student.class) {
-      await env.DB.prepare('UPDATE students SET class = ? WHERE id = ?').bind(cls, student.id).run();
+      await env.db.prepare('UPDATE students SET class = ? WHERE id = ?').bind(cls, student.id).run();
       student = { ...student, class: cls };
     }
   }
@@ -333,7 +348,7 @@ async function handleCheckin(env: Env, request: Request): Promise<Response> {
     lateMinutes = diff > threshold ? diff : 0;
   }
 
-  const existing = await env.DB.prepare(
+  const existing = await env.db.prepare(
     'SELECT id, student_id, local_date, local_time, checked_at, late_minutes FROM checkins WHERE student_id = ? AND day_key = ?',
   )
     .bind(student.id, dayKey)
@@ -354,7 +369,7 @@ async function handleCheckin(env: Env, request: Request): Promise<Response> {
   } else {
     const checkedAt = now.toISOString();
     try {
-      checkinRow = await env.DB.prepare(
+      checkinRow = await env.db.prepare(
         `INSERT INTO checkins (student_id, checked_at, local_date, local_time, late_minutes, day_key, method, device_id, created_at)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
          RETURNING id, student_id, local_date, local_time, checked_at, late_minutes`,
@@ -373,7 +388,7 @@ async function handleCheckin(env: Env, request: Request): Promise<Response> {
         .first<typeof checkinRow>();
     } catch (err) {
       // Гонка двух одновременных отметок — берём существующую запись.
-      const again = await env.DB.prepare(
+      const again = await env.db.prepare(
         'SELECT id, student_id, local_date, local_time, checked_at, late_minutes FROM checkins WHERE student_id = ? AND day_key = ?',
       )
         .bind(student.id, dayKey)
@@ -384,7 +399,7 @@ async function handleCheckin(env: Env, request: Request): Promise<Response> {
     }
   }
 
-  await env.DB.prepare('UPDATE students SET last_seen_at = ? WHERE id = ?').bind(nowIso(), student.id).run();
+  await env.db.prepare('UPDATE students SET last_seen_at = ? WHERE id = ?').bind(nowIso(), student.id).run();
 
   const rows = await reportRows(env, local.date, local.date);
   return json({
@@ -407,7 +422,7 @@ async function handleCheckin(env: Env, request: Request): Promise<Response> {
 
 /** Список дат, в которые были опоздания — для экрана «История». */
 async function handleDates(env: Env): Promise<Response> {
-  const res = await env.DB.prepare(
+  const res = await env.db.prepare(
     `SELECT local_date AS date, COUNT(*) AS count
        FROM checkins WHERE voided = 0
       GROUP BY local_date ORDER BY local_date DESC LIMIT 400`,
@@ -417,7 +432,7 @@ async function handleDates(env: Env): Promise<Response> {
 
 async function handleVoid(env: Env, request: Request, id: number): Promise<Response> {
   if (!isAdmin(env, request)) return badRequest('Требуется PIN администратора', 401);
-  await env.DB.prepare('UPDATE checkins SET voided = 1 WHERE id = ?').bind(id).run();
+  await env.db.prepare('UPDATE checkins SET voided = 1 WHERE id = ?').bind(id).run();
   return json({ ok: true });
 }
 
@@ -439,16 +454,16 @@ async function handleUpdateStudent(env: Env, request: Request, id: number): Prom
   }
   if (!updates.length) return badRequest('Нет данных для обновления');
   binds.push(id);
-  await env.DB.prepare(`UPDATE students SET ${updates.join(', ')} WHERE id = ?`).bind(...binds).run();
+  await env.db.prepare(`UPDATE students SET ${updates.join(', ')} WHERE id = ?`).bind(...binds).run();
   return json({ ok: true });
 }
 
 async function handleStudent(env: Env, id: number): Promise<Response> {
-  const student = await env.DB.prepare('SELECT id, name, class, created_at, last_seen_at FROM students WHERE id = ?')
+  const student = await env.db.prepare('SELECT id, name, class, created_at, last_seen_at FROM students WHERE id = ?')
     .bind(id)
     .first<StudentRow>();
   if (!student) return badRequest('Ученик не найден', 404);
-  const res = await env.DB.prepare(
+  const res = await env.db.prepare(
     `SELECT local_date AS date, local_time AS time, checked_at AS checkedAt, late_minutes AS lateMinutes
        FROM checkins WHERE student_id = ? AND voided = 0
       ORDER BY checked_at DESC LIMIT 60`,
@@ -469,17 +484,20 @@ export default {
 
     if (path.startsWith('/api/')) {
       try {
-        if (!env.DB) {
+        const db = resolveDb(env as unknown as Env & Record<string, unknown>);
+        if (!db) {
           return json(
             {
               ok: false,
               error: 'База данных не подключена',
-              hint: 'Создайте D1-базу lating-db и укажите её database_id в wrangler.jsonc (см. README, раздел 2).',
+              hint:
+                'Привяжите D1-базу к воркеру с именем переменной DB (Settings → Bindings), ' +
+                'или создайте её через wrangler.jsonc (см. README, раздел 2).',
             },
             503,
           );
         }
-        await ensureSchema(env.DB);
+        await ensureSchema(db);
         if (request.method === 'OPTIONS') {
           return new Response(null, {
             status: 204,
@@ -490,7 +508,7 @@ export default {
             },
           });
         }
-        const response = await route(request, env, url, path);
+        const response = await route(request, { ...env, db } as Env, url, path);
         response.headers.set('access-control-allow-origin', '*');
         return response;
       } catch (err) {

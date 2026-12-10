@@ -5,7 +5,10 @@
  */
 
 export interface Env {
-  DB: D1Database;
+  /** Основной биндинг базы (wrangler.jsonc). Может отсутствовать, если база привязана иначе. */
+  DB?: D1Database;
+  /** Разрешённая база — заполняется в fetch() и используется обработчиками. */
+  db: D1Database;
   ASSETS: Fetcher;
   SCHOOL_NAME?: string;
   SCHOOL_TZ?: string;
