@@ -175,6 +175,61 @@ $('#submit-btn').click();
 await wait(900);
 check('ученик из 7Г отмечен', $('#result-card').textContent.includes('7Г'), $('#result-card').textContent);
 
+// --- Настройки школы: форма и переключатель правок ---
+window.document.querySelector('#open-settings').click();
+await wait(900);
+check('в настройках есть поле названия школы', Boolean($('#set-school-name')));
+check('в настройках есть начало уроков', Boolean($('#set-lesson-start')));
+check('в настройках есть порог опоздания', Boolean($('#set-late-after')));
+check('в настройках есть переключатель правок', Boolean($('#set-edits-allowed')));
+check('название школы подставлено из сервера', $('#set-school-name').value.length > 0, $('#set-school-name').value);
+
+// выключаем правки и проверяем, что кнопки правок пропали
+const editsToggle = $('#set-edits-allowed');
+editsToggle.checked = false;
+editsToggle.dispatchEvent(new window.Event('change', { bubbles: true }));
+$('#save-settings').click();
+await wait(900);
+check('после выключения правок body.edits-disabled', window.document.body.classList.contains('edits-disabled'));
+$('#refresh-btn').click();
+await wait(700);
+$('#today-table tbody tr')?.click();
+await wait(700);
+const editBtn = window.document.querySelector('.sheet .student-edit');
+check('кнопка правки скрыта при выключенных правках', !editBtn || window.getComputedStyle(editBtn).display === 'none');
+window.document.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Escape' }));
+await wait(120);
+
+// возвращаем правки обратно
+window.document.querySelector('#open-settings').click();
+await wait(900);
+$('#set-edits-allowed').checked = true;
+$('#set-edits-allowed').dispatchEvent(new window.Event('change', { bubbles: true }));
+$('#save-settings').click();
+await wait(900);
+check('после включения правок класс снят', !window.document.body.classList.contains('edits-disabled'));
+window.document.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Escape' }));
+await wait(150);
+
+// --- История: топ-10 опоздавших и сводка по классам ---
+$$('.tab[data-view]').find((t) => t.dataset.view === 'history').click();
+await wait(900);
+$$('.seg[data-period]').find((b) => b.dataset.period === 'month').click();
+await wait(1200);
+check('блок «Топ-10 опоздавших» есть', Boolean($('#top-list')));
+check('сводка по классам есть', Boolean($('#class-stats')));
+check('сводка по классам заполнена', $('#class-stats').children.length > 0, String($('#class-stats').children.length));
+const topItems = $$('#top-list .top-item');
+check('в топе не больше 10 позиций', topItems.length <= 10, String(topItems.length));
+
+// --- Поиск без учёта регистра и порядка слов ---
+$$('.tab[data-view]').find((t) => t.dataset.view === 'mark').click();
+await wait(400);
+nameInput.value = 'голиков';
+nameInput.dispatchEvent(new window.Event('input', { bubbles: true }));
+await wait(800);
+check('подсказки находятся при вводе строчными', $$('#suggestions .suggestion').length > 0 || $('#class-input').value.length > 0);
+
 // --- В интерфейсе нет настройки сервера ---
 check('нет поля адреса сервера', !window.document.querySelector('#api-base'));
 check('нет поля PIN в интерфейсе', !window.document.querySelector('#admin-pin'));

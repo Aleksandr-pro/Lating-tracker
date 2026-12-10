@@ -168,6 +168,24 @@
                 <span>Выберите другую дату в календаре</span>
               </div>
             </div>
+            <div class="insights">
+              <section class="insight">
+                <h3 class="insight-title">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M8 21V10M16 21V4M12 21v-7"/></svg>
+                  Топ-10 опоздавших
+                </h3>
+                <ol class="top-list" id="top-list"></ol>
+                <p class="hint" id="top-empty" hidden>За этот период опоздавших нет</p>
+              </section>
+              <section class="insight">
+                <h3 class="insight-title">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 19V6a2 2 0 0 1 2-2h13v15"/><path d="M4 19a2 2 0 0 0 2 2h13"/><path d="M9 8h6"/></svg>
+                  Сводка по классам
+                </h3>
+                <div class="class-stats" id="class-stats"></div>
+              </section>
+            </div>
+
             <div class="export-row">
               <button class="btn btn-ghost" id="btn-share">
                 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="18" cy="5" r="3"/><circle cx="6" cy="12" r="3"/><circle cx="18" cy="19" r="3"/><path d="M8.6 10.6l6.8-3.2M8.6 13.4l6.8 3.2"/></svg>
@@ -212,11 +230,39 @@
           </button>
         </div>
         <div class="sheet-content">
-          <p class="hint">Приложение работает с сервером школы автоматически — настраивать ничего не нужно.</p>
-          <div class="about" id="about-block"></div>
-          <div class="sheet-actions">
-            <button class="btn btn-primary" data-close>Закрыть</button>
+          <div class="settings-form">
+            <label class="field-label" for="set-school-name">Название школы</label>
+            <input type="text" id="set-school-name" placeholder="Например, Школа №12" autocomplete="off" />
+            <p class="hint">Показывается в шапке и в отчётах.</p>
+
+            <div class="settings-row">
+              <div>
+                <label class="field-label" for="set-lesson-start">Начало уроков</label>
+                <input type="time" id="set-lesson-start" />
+              </div>
+              <div>
+                <label class="field-label" for="set-late-after">Считать опозданием после</label>
+                <div class="input-suffix">
+                  <input type="number" id="set-late-after" min="0" max="180" step="5" placeholder="0" />
+                  <span>мин</span>
+                </div>
+              </div>
+            </div>
+            <p class="hint">Если указано, в отчётах появится колонка «опоздание, мин».</p>
+
+            <label class="switch-row" for="set-edits-allowed">
+              <span class="switch-text">
+                <b>Разрешить отмену отметок и правки</b>
+                <small>Выключите — кнопки отмены и изменения класса исчезнут, отчёты останутся доступны.</small>
+              </span>
+              <input type="checkbox" id="set-edits-allowed" class="switch" checked />
+            </label>
+
+            <div class="sheet-actions">
+              <button class="btn btn-primary" id="save-settings">Сохранить</button>
+            </div>
           </div>
+          <div class="about" id="about-block"></div>
         </div>
       </div>
     </div>

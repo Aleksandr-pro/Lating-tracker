@@ -14,9 +14,9 @@ android/build/
 android/app/build/
 android/local.properties
 android/.idea/
-*.jks
 *.keystore
 release.keystore
+release.keystore.b64
 
 # служебное
 .DS_Store

@@ -98,16 +98,28 @@ function isAdmin(env: Env, request: Request): boolean {
   return header === pin || url.searchParams.get('pin') === pin;
 }
 
+/**
+ * Разрешены ли отмена отметок и правки: сначала смотрим настройку школы
+ * (включается в приложении), затем — задан ли PIN администратора.
+ */
+async function canEdit(env: Env, request: Request): Promise<boolean> {
+  const settings = await getSettings(env.db);
+  const allowed = settings?.allow_edits === null || settings?.allow_edits === undefined ? true : Boolean(settings.allow_edits);
+  if (!allowed) return false;
+  return isAdmin(env, request);
+}
+
 interface SettingsRow {
   school_name: string | null;
   lesson_start: string | null;
   late_after_min: number | null;
+  allow_edits: number | null;
 }
 
 async function getSettings(db: D1Database): Promise<SettingsRow | null> {
   try {
     return await db
-      .prepare('SELECT school_name, lesson_start, late_after_min FROM settings WHERE id = 1')
+      .prepare('SELECT school_name, lesson_start, late_after_min, allow_edits FROM settings WHERE id = 1')
       .first<SettingsRow>();
   } catch {
     return null; // таблицы может не быть до миграции — не ломаем приложение
@@ -132,6 +144,7 @@ async function handleConfig(env: Env): Promise<Response> {
     lessonStart: settings?.lesson_start ?? null,
     lateAfterMin: settings?.late_after_min ?? null,
     adminPinRequired: Boolean((env.ADMIN_PIN || '').trim()),
+    editsAllowed: settings?.allow_edits === null || settings?.allow_edits === undefined ? true : Boolean(settings.allow_edits),
   });
 }
 
@@ -147,8 +160,16 @@ type StudentHitRaw = Omit<StudentHit, 'seenToday'> & { seenToday: number };
 
 async function searchStudents(env: Env, query: string, limit = 12): Promise<StudentHit[]> {
   const date = todayInTz(tz(env));
-  const key = nameKey(query);
-  const like = `%${key.replace(/[%_]/g, '')}%`;
+  // Каждое слово ищем отдельно: «иванов иван», «ИВАН иванов», «ива» — всё сработает.
+  const words = nameKey(query)
+    .split(' ')
+    .map((w) => w.replace(/[%_]/g, ''))
+    .filter(Boolean)
+    .slice(0, 4);
+  if (!words.length) return [];
+
+  const where = words.map(() => 's.name_key LIKE ?').join(' AND ');
+  const binds: (string | number)[] = [date, ...words.map((w) => `%${w}%`), limit];
   const stmt = env.db.prepare(
     `SELECT s.id, s.name, s.class, s.last_seen_at AS lastSeenAt,
             EXISTS(
@@ -156,10 +177,10 @@ async function searchStudents(env: Env, query: string, limit = 12): Promise<Stud
                WHERE c.student_id = s.id AND c.local_date = ? AND c.voided = 0
             ) AS seenToday
        FROM students s
-      WHERE s.name_key LIKE ? OR s.name LIKE ?
+      WHERE ${where}
       ORDER BY s.last_seen_at DESC NULLS LAST, s.name
       LIMIT ?`,
-  ).bind(date, like, `%${formatLike(query)}%`, limit);
+  ).bind(...binds);
   const res = await stmt.all<StudentHitRaw>();
   return (res.results ?? []).map((r) => ({ ...r, seenToday: Boolean(r.seenToday) }));
 }
@@ -260,8 +281,8 @@ async function handleReport(env: Env, url: URL): Promise<Response> {
 
   const format = url.searchParams.get('format');
   if (format === 'csv') {
-    if (!isAdmin(env, url as unknown as Request) && (env.ADMIN_PIN || '').trim()) {
-      return badRequest('Требуется PIN администратора', 401);
+    if (!(await canEdit(env, url as unknown as Request))) {
+      return badRequest('Правки отключены в настройках школы', 403);
     }
     return csvResponse(rows, label, env);
   }
@@ -430,14 +451,70 @@ async function handleDates(env: Env): Promise<Response> {
   return json({ ok: true, dates: res.results ?? [] });
 }
 
-async function handleVoid(env: Env, request: Request, id: number): Promise<Response> {
+/** Сохранение настроек школы: название, начало уроков, разрешение правок. */
+async function handleUpdateSettings(env: Env, request: Request): Promise<Response> {
   if (!isAdmin(env, request)) return badRequest('Требуется PIN администратора', 401);
-  await env.db.prepare('UPDATE checkins SET voided = 1 WHERE id = ?').bind(id).run();
+  let body: { schoolName?: string; lessonStart?: string | null; lateAfterMin?: number | null; editsAllowed?: boolean };
+  try {
+    body = (await request.json()) as typeof body;
+  } catch {
+    return badRequest('Некорректный JSON');
+  }
+
+  const current = await getSettings(env.db);
+  const schoolName = (body.schoolName ?? current?.school_name ?? env.SCHOOL_NAME ?? '').toString().trim().slice(0, 80) || null;
+  let lessonStart = body.lessonStart === undefined ? (current?.lesson_start ?? null) : body.lessonStart;
+  if (lessonStart && !/^\d{1,2}:\d{2}$/.test(lessonStart)) return badRequest('Время начала уроков в формате ЧЧ:ММ');
+  if (lessonStart) {
+    const [h, m] = lessonStart.split(':').map(Number);
+    if (h > 23 || m > 59) return badRequest('Некорректное время начала уроков');
+    lessonStart = `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}`;
+  }
+  const lateAfterMin =
+    body.lateAfterMin === undefined
+      ? (current?.late_after_min ?? null)
+      : body.lateAfterMin === null
+        ? null
+        : Math.max(0, Math.min(180, Number(body.lateAfterMin) || 0));
+  const editsAllowed =
+    body.editsAllowed === undefined
+      ? current?.allow_edits ?? 1
+      : body.editsAllowed
+        ? 1
+        : 0;
+
+  await env.db
+    .prepare(
+      `INSERT INTO settings (id, school_name, lesson_start, late_after_min, allow_edits, updated_at)
+       VALUES (1, ?, ?, ?, ?, ?)
+       ON CONFLICT (id) DO UPDATE SET
+         school_name = excluded.school_name,
+         lesson_start = excluded.lesson_start,
+         late_after_min = excluded.late_after_min,
+         allow_edits = excluded.allow_edits,
+         updated_at = excluded.updated_at`,
+    )
+    .bind(schoolName, lessonStart, lateAfterMin, editsAllowed, nowIso())
+    .run();
+
+  return json({ ok: true, schoolName, lessonStart, lateAfterMin, editsAllowed: Boolean(editsAllowed) });
+}
+
+async function handleVoid(env: Env, request: Request, id: number): Promise<Response> {
+  if (!(await canEdit(env, request))) return badRequest('Правки отключены в настройках школы', 403);
+  let reason: string | null = null;
+  try {
+    const body = (await request.clone().json()) as { reason?: string };
+    reason = (body?.reason || '').slice(0, 200) || null;
+  } catch {
+    /* тело не обязательно */
+  }
+  await env.db.prepare('UPDATE checkins SET voided = 1, void_reason = ? WHERE id = ?').bind(reason, id).run();
   return json({ ok: true });
 }
 
 async function handleUpdateStudent(env: Env, request: Request, id: number): Promise<Response> {
-  if (!isAdmin(env, request)) return badRequest('Требуется PIN администратора', 401);
+  if (!(await canEdit(env, request))) return badRequest('Правки отключены в настройках школы', 403);
   const body = (await request.json().catch(() => ({}))) as { class?: string; name?: string };
   const updates: string[] = [];
   const binds: (string | number)[] = [];
@@ -549,6 +626,21 @@ async function route(request: Request, env: Env, url: URL, path: string): Promis
 
   const checkinMatch = /^\/api\/checkins\/(\d+)$/.exec(path);
   if (checkinMatch && method === 'DELETE') return handleVoid(env, request, Number(checkinMatch[1]));
+
+  if (path === '/api/settings') {
+    if (method === 'GET') {
+      const settings = await getSettings(env.db);
+      return json({
+        ok: true,
+        schoolName: settings?.school_name || env.SCHOOL_NAME || 'Школа',
+        lessonStart: settings?.lesson_start ?? null,
+        lateAfterMin: settings?.late_after_min ?? null,
+        editsAllowed:
+          settings?.allow_edits === null || settings?.allow_edits === undefined ? true : Boolean(settings.allow_edits),
+      });
+    }
+    if (method === 'PUT') return handleUpdateSettings(env, request);
+  }
 
   if (path === '/api/report' && method === 'GET') return handleReport(env, url);
   if (path === '/api/dates' && method === 'GET') return handleDates(env);
