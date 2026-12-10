@@ -96,3 +96,9 @@ test('buildSummary считает итоги', () => {
 test('toCsv экранирует разделители и кавычки', () => {
   assert.equal(toCsv([['a', 'b;c', 'd"e']]), 'a;"b;c";"d""e"');
 });
+
+test('CSS: атрибут hidden не перебивается классами', async () => {
+  const { readFile } = await import('node:fs/promises');
+  const css = await readFile('web/styles.css', 'utf8');
+  assert.match(css, /\[hidden\]\s*\{\s*display:\s*none\s*!important/, 'нужно глобальное правило [hidden] { display: none !important }');
+});

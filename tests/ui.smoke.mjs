@@ -105,6 +105,33 @@ $$('.seg[data-period]').find((b) => b.dataset.period === 'month').click();
 await wait(900);
 check('отчёт за месяц отрисован', $('#history-stats').textContent.length > 0);
 
+// --- Шторки: одновременно открыта только одна, закрытые скрыты ---
+const sheetDisplay = (el) => window.getComputedStyle(el).display;
+check('все шторки изначально скрыты', $$('.sheet').every((el) => sheetDisplay(el) === 'none'));
+
+window.document.querySelector('#open-settings').click();
+await wait(120);
+const settingsSheet = $('#settings-sheet');
+const studentSheet = $('#student-sheet');
+check('«О приложении» открылась', sheetDisplay(settingsSheet) !== 'none');
+check('шторка ученика при этом скрыта', sheetDisplay(studentSheet) === 'none');
+
+$('#refresh-btn').click();
+await wait(300);
+$('#today-table tbody tr')?.click();
+await wait(700);
+check('шторка ученика открылась', sheetDisplay(studentSheet) !== 'none');
+check('«О приложении» автоматически закрылась', sheetDisplay(settingsSheet) === 'none');
+
+// закрытие по Escape
+window.document.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Escape' }));
+await wait(120);
+check('Escape закрывает шторку', sheetDisplay(studentSheet) === 'none');
+
+// --- Вкладки: виден только активный экран ---
+check('активный экран (история) виден', window.getComputedStyle($('#view-history')).display !== 'none');
+check('неактивный экран (отметка) скрыт', window.getComputedStyle($('#view-mark')).display === 'none');
+
 // --- Проверка разметки для планшетов: наличие обёрток под сетку ---
 const markSide = window.document.querySelector('.view-mark .mark-side');
 const historySide = window.document.querySelector('.view-history .history-side');
