@@ -39,6 +39,9 @@
 
 * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
 
+/* Атрибут hidden важнее любых display из классов — иначе скрытые шторки и вкладки видны */
+[hidden] { display: none !important; }
+
 html, body { margin: 0; padding: 0; height: 100%; }
 
 body {
@@ -416,26 +419,41 @@ input:focus {
 }
 
 /* ---------- Шторка ---------- */
-.sheet { position: fixed; inset: 0; z-index: 50; display: flex; align-items: flex-end; justify-content: center; }
+.sheet {
+  position: fixed; inset: 0; z-index: 50;
+  display: flex; align-items: flex-end; justify-content: center;
+  padding: 0;
+}
 .sheet-backdrop { position: absolute; inset: 0; background: rgba(15, 23, 42, 0.5); backdrop-filter: blur(2px); animation: fade 0.15s; }
 @keyframes fade { from { opacity: 0; } to { opacity: 1; } }
 .sheet-body {
   position: relative;
   width: 100%; max-width: 560px;
-  max-height: 88vh;
+  max-height: min(88dvh, 720px);
   background: var(--surface);
   border-radius: 20px 20px 0 0;
   display: flex; flex-direction: column;
+  overflow: hidden;
   animation: slide 0.22s cubic-bezier(0.22, 1, 0.36, 1);
-  padding-bottom: var(--safe-bottom);
+  padding-bottom: env(safe-area-inset-bottom, 0px);
+  box-shadow: 0 -18px 50px -20px rgba(15, 23, 42, 0.45);
 }
 @keyframes slide { from { transform: translateY(20px); opacity: 0.6; } to { transform: none; opacity: 1; } }
 .sheet-head {
   display: flex; align-items: center; justify-content: space-between;
-  padding: 16px 16px 10px;
+  gap: 12px;
+  padding: 16px 16px 12px;
   border-bottom: 1px solid var(--line);
+  flex: 0 0 auto;
 }
-.sheet-content { padding: 16px; overflow-y: auto; }
+.sheet-content {
+  padding: 16px 16px calc(20px + env(safe-area-inset-bottom, 0px));
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch;
+  flex: 1 1 auto;
+  min-height: 0;
+}
 .sheet-content input { margin-bottom: 4px; }
 .sheet-actions { margin-top: 20px; }
 .sheet-actions .btn { width: 100%; }
@@ -586,6 +604,29 @@ input:focus {
   .view-history { grid-template-columns: minmax(340px, 400px) minmax(0, 1fr); gap: 20px; }
   .card { padding: 22px; }
   .view-mark > .report { padding: 20px; }
+}
+
+/* Планшет: шторки открываются как аккуратное окно по центру, а не «сползают» вниз */
+@media (min-width: 780px) {
+  .sheet { align-items: center; padding: 32px 24px; }
+  .sheet-body {
+    max-width: 640px;
+    max-height: min(84dvh, 760px);
+    border-radius: 20px;
+    animation: pop-sheet 0.2s cubic-bezier(0.22, 1, 0.36, 1);
+  }
+  .sheet-backdrop { border-radius: 0; }
+  @keyframes pop-sheet {
+    from { opacity: 0; transform: translateY(10px) scale(0.985); }
+    to { opacity: 1; transform: none; }
+  }
+  .sheet-content { padding: 20px 24px 24px; }
+  .sheet-head { padding: 18px 24px 14px; }
+}
+
+@media (max-height: 520px) and (orientation: landscape) {
+  .sheet-body { max-height: 96dvh; border-radius: 16px 16px 0 0; }
+  .sheet-content { padding-top: 12px; }
 }
 
 /* Высокие экраны — панель отметки не «улетает» */

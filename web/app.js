@@ -136,6 +136,20 @@
   const iconCheck = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round"><path d="M20 6L9 17l-5-5"/></svg>';
   const iconClock = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>';
 
+  /** Открытие шторки: одновременно закрываем остальные. */
+  function openSheet(id) {
+    $$('.sheet').forEach((el) => (el.hidden = el.id !== id));
+    const sheet = $('#' + id);
+    if (!sheet) return;
+    sheet.hidden = false;
+    const scrollable = $('.sheet-content', sheet);
+    if (scrollable) scrollable.scrollTop = 0;
+  }
+
+  function closeSheets() {
+    $$('.sheet').forEach((el) => (el.hidden = true));
+  }
+
   let toastTimer = null;
   function toast(text, kind = '') {
     const el = $('#toast');
@@ -734,10 +748,9 @@
   // ---------------------------------------------------------------------
 
   async function openStudent(id) {
-    const sheet = $('#student-sheet');
     const content = $('#student-content');
     content.innerHTML = '<p class="hint">Загрузка…</p>';
-    sheet.hidden = false;
+    openSheet('student-sheet');
     try {
       const data = await api('/api/students/' + id);
       renderStudent(data);
@@ -973,11 +986,10 @@
 
     // настройки
     $('#open-settings').addEventListener('click', openSettings);
-    $$('[data-close]').forEach((el) =>
-      el.addEventListener('click', () => {
-        el.closest('.sheet').hidden = true;
-      }),
-    );
+    $$('[data-close]').forEach((el) => el.addEventListener('click', closeSheets));
+    document.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape') closeSheets();
+    });
 
     // сеть / онлайн-статус
     window.addEventListener('online', async () => {
@@ -1016,7 +1028,7 @@
         <dt>Часовой пояс</dt><dd>${esc(cfg.timeZone || '—')}</dd>
         <dt>Не отправлено</dt><dd>${state.pending.length}</dd>
       </dl>`;
-    $('#settings-sheet').hidden = false;
+    openSheet('settings-sheet');
   }
 
   function renderClassChips() {
