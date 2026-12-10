@@ -63,7 +63,9 @@ const nameInput = $('#name-input');
 nameInput.value = NEW_NAME;
 nameInput.dispatchEvent(new window.Event('input', { bubbles: true }));
 await wait(600);
-check('для нового ФИО показано поле «Класс»', $('#class-block').hidden === false);
+check('поле «Класс» видно сразу, без ввода', $('#class-input') !== null && !$('#class-input').closest('[hidden]'));
+check('поле класса не скрыто', window.getComputedStyle($('#class-input')).display !== 'none');
+check('подсказка просит указать класс для нового', $('#name-hint').textContent.includes('Первый раз'));
 check('кнопка отправки активна', $('#submit-btn').disabled === false);
 
 $('#class-input').value = '10Б';
@@ -81,13 +83,14 @@ nameInput.dispatchEvent(new window.Event('input', { bubbles: true }));
 await wait(700);
 const suggestions = $$('.suggestion');
 check('появилась подсказка для известного ученика', suggestions.length > 0);
+check('класс по-прежнему доступен для правки', window.getComputedStyle($('#class-input')).display !== 'none');
 check('подсказка содержит класс', suggestions[0] && suggestions[0].textContent.includes('10Б'), suggestions[0]?.textContent);
 
 if (suggestions[0]) {
   suggestions[0].click();
   await wait(150);
   check('класс подставлен без ввода', $('#selected-chip').textContent.includes('10Б'));
-  check('поле класса скрыто', $('#class-block').hidden === true);
+  check('класс подставлен в поле', $('#class-input').value === '10Б');
   $('#submit-btn').click();
   await wait(900);
   check('повторная отметка распознана', $('#result-card').textContent.includes('Уже отмечен'), $('#result-card').textContent);
