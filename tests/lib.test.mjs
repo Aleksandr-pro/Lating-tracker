@@ -1,0 +1,98 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import {
+  addDays,
+  buildSummary,
+  formatFullName,
+  isValidClass,
+  localParts,
+  monthBounds,
+  nameKey,
+  normalizeClass,
+  parseDate,
+  parseFullName,
+  toCsv,
+  todayInTz,
+} from '../worker/src/lib.ts';
+
+test('formatFullName приводит к «Фамилия Имя Отчество»', () => {
+  assert.equal(formatFullName('  иванов   иван '), 'Иванов Иван');
+  assert.equal(formatFullName('ПЕТРОВ-водкин пётр'), 'Петров-Водкин Петр');
+  assert.equal(formatFullName('смирнов алексей викторович'), 'Смирнов Алексей Викторович');
+});
+
+test('nameKey не зависит от регистра, ё и порядка слов', () => {
+  assert.equal(nameKey('Иванов Иван'), nameKey('иван иванов'));
+  assert.equal(nameKey('Пётр Петров'), nameKey('петров ПЕТР'));
+  assert.equal(nameKey(''), '');
+});
+
+test('parseFullName валидирует ввод', () => {
+  assert.equal(parseFullName('Иванов Иван').valid, true);
+  assert.equal(parseFullName('Иванов').valid, false);
+  assert.equal(parseFullName('').valid, false);
+  assert.equal(parseFullName('Иванов Иван').surname, 'Иванов');
+});
+
+test('normalizeClass и isValidClass', () => {
+  assert.equal(normalizeClass('8 а'), '8А');
+  assert.equal(normalizeClass('11-б'), '11Б');
+  assert.equal(normalizeClass(' 10 '), '10');
+  assert.equal(isValidClass('8а'), true);
+  assert.equal(isValidClass('5'), true);
+  assert.equal(isValidClass('abc'), false);
+  assert.equal(isValidClass('12abc'), false);
+});
+
+test('localParts учитывает часовой пояс', () => {
+  // 2026-12-10T03:05:00Z = 08:05 в Актобе (UTC+5)
+  const p = localParts(new Date('2026-12-10T03:05:00Z'), 'Asia/Aqtobe');
+  assert.equal(p.date, '2026-12-10');
+  assert.equal(p.time, '08:05:00');
+  assert.equal(p.minutes, 8 * 60 + 5);
+  // В UTC это ещё 10 декабря 2026 — 22:30, а в Актобе уже 11-е
+  const q = localParts(new Date('2026-12-10T19:30:00Z'), 'Asia/Aqtobe');
+  assert.equal(q.date, '2026-12-11');
+  assert.equal(q.time, '00:30:00');
+});
+
+test('todayInTz возвращает дату в поясе школы', () => {
+  assert.equal(todayInTz('Asia/Aqtobe', new Date('2026-12-10T19:30:00Z')), '2026-12-11');
+  assert.equal(todayInTz('UTC', new Date('2026-12-10T19:30:00Z')), '2026-12-10');
+});
+
+test('parseDate отбрасывает мусор', () => {
+  assert.equal(parseDate('2026-12-10'), '2026-12-10');
+  assert.equal(parseDate('2026-02-30'), null);
+  assert.equal(parseDate('2026-13-01'), null);
+  assert.equal(parseDate('10.12.2026'), null);
+  assert.equal(parseDate(null), null);
+});
+
+test('addDays и monthBounds', () => {
+  assert.equal(addDays('2026-12-31', 1), '2027-01-01');
+  assert.equal(addDays('2026-03-01', -1), '2026-02-28');
+  assert.deepEqual(monthBounds('2026-02'), { from: '2026-02-01', to: '2026-02-28' });
+  assert.deepEqual(monthBounds('2024-02'), { from: '2024-02-01', to: '2024-02-29' });
+  assert.equal(monthBounds('2026-13'), null);
+});
+
+test('buildSummary считает итоги', () => {
+  const rows = [
+    { id: 1, student_id: 1, name: 'Иванов Иван', class: '8А', local_date: '2026-12-10', local_time: '08:15:00', checked_at: '', late_minutes: 15, method: 'search' },
+    { id: 2, student_id: 2, name: 'Петров Петр', class: '8А', local_date: '2026-12-10', local_time: '08:20:00', checked_at: '', late_minutes: 20, method: 'search' },
+    { id: 3, student_id: 1, name: 'Иванов Иван', class: '8А', local_date: '2026-12-11', local_time: '08:40:00', checked_at: '', late_minutes: 40, method: 'search' },
+  ];
+  const s = buildSummary(rows, '2026-12-10', '2026-12-11');
+  assert.equal(s.total, 3);
+  assert.equal(s.students, 2);
+  assert.deepEqual(s.byClass, [{ class: '8А', count: 3 }]);
+  assert.deepEqual(s.byDay, [
+    { date: '2026-12-10', count: 2 },
+    { date: '2026-12-11', count: 1 },
+  ]);
+});
+
+test('toCsv экранирует разделители и кавычки', () => {
+  assert.equal(toCsv([['a', 'b;c', 'd"e']]), 'a;"b;c";"d""e"');
+});

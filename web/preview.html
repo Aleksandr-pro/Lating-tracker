@@ -1,0 +1,54 @@
+<!doctype html>
+<html lang="ru">
+  <head>
+    <meta charset="utf-8" />
+    <title>Макет приложения — Учёт опоздавших</title>
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <style>
+      body {
+        margin: 0;
+        padding: 32px 20px;
+        background: #0b1220;
+        color: #e8eefc;
+        font-family: -apple-system, 'Segoe UI', Roboto, sans-serif;
+      }
+      h1 { font-size: 22px; font-weight: 650; margin: 0 0 6px; }
+      p.lead { color: #94a3b8; font-size: 14px; margin: 0 0 24px; }
+      .frames { display: flex; flex-wrap: wrap; gap: 28px; justify-content: center; }
+      .frame { text-align: center; }
+      .frame h2 { font-size: 13px; color: #94a3b8; font-weight: 600; margin: 0 0 10px; text-transform: uppercase; letter-spacing: 0.6px; }
+      iframe {
+        width: 390px; height: 780px;
+        border: 1px solid #24314a;
+        border-radius: 28px;
+        background: #f4f6fb;
+        box-shadow: 0 20px 50px -20px rgba(0, 0, 0, 0.8);
+      }
+      .note {
+        margin: 28px auto 0; max-width: 720px; padding: 14px 18px;
+        background: #131c2e; border: 1px solid #24314a; border-radius: 14px;
+        font-size: 13.5px; color: #94a3b8; line-height: 1.6;
+      }
+      .note b { color: #e8eefc; }
+    </style>
+  </head>
+  <body>
+    <h1>Учёт опоздавших — макет</h1>
+    <p class="lead">Живой интерфейс приложения, подключённый к локальному серверу.</p>
+    <div class="frames">
+      <div class="frame">
+        <h2>Главный экран</h2>
+        <iframe src="./index.html" title="Главный экран"></iframe>
+      </div>
+      <div class="frame">
+        <h2>История и отчёты</h2>
+        <iframe src="./index.html?view=history" title="История"></iframe>
+      </div>
+    </div>
+    <div class="note">
+      <b>Как попробовать:</b> в левом окне введите «Иванов Иван» — для нового ученика появится поле класса.
+      После отметки введите «ива» снова: система подставит имя и класс сама и определит время.
+      В правом окне — отчёты и кнопки выгрузки CSV.
+    </div>
+  </body>
+</html>

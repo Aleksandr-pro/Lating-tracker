@@ -1,0 +1,7 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">Учёт опоздавших</string>
+    <string name="title_activity_main">Учёт опоздавших</string>
+    <string name="package_name">kz.lating.tracker</string>
+    <string name="custom_url_scheme">kz.lating.tracker</string>
+</resources>
