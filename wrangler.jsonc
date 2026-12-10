@@ -16,7 +16,10 @@
   "assets": {
     "directory": "./web",
     "binding": "ASSETS",
-    "not_found_handling": "single-page-application"
+    "not_found_handling": "single-page-application",
+    // Без этого Cloudflare отдаёт index.html на любой несуществующий путь,
+    // не вызывая код воркера, — и /api/* возвращал HTML вместо JSON.
+    "run_worker_first": ["/api/*"]
   },
   "d1_databases": [
     {
