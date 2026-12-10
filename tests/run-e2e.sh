@@ -6,8 +6,9 @@ PORT="${PORT:-8790}"
 BASE="http://127.0.0.1:${PORT}"
 LOG="$(mktemp)"
 
+echo "▸ node $(node -v), wrangler $(npx wrangler --version 2>/dev/null | tail -1)"
 echo "▸ Применяю миграции к локальной БД"
-npx wrangler d1 migrations apply lating-db --local > /dev/null
+npx wrangler d1 migrations apply lating-db --local || { echo "✘ Миграции не применились"; exit 1; }
 
 echo "▸ Запускаю wrangler dev на ${BASE}"
 npx wrangler dev --local --port "${PORT}" --ip 127.0.0.1 > "${LOG}" 2>&1 &
@@ -25,7 +26,7 @@ for _ in $(seq 1 40); do
 done
 
 if ! curl -sf "${BASE}/api/health" > /dev/null 2>&1; then
-  echo "✘ Сервер не поднялся:"; tail -40 "${LOG}"; exit 1
+  echo "✘ Сервер не поднялся (порт ${PORT}):"; tail -60 "${LOG}"; exit 1
 fi
 
 echo "▸ Интеграционные тесты API"

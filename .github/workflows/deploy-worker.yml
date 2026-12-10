@@ -40,6 +40,7 @@ jobs:
         run: node --test tests/*.test.mjs
 
       - name: Интеграционные тесты API и интерфейса
+        timeout-minutes: 6
         run: bash tests/run-e2e.sh
 
   deploy:
@@ -63,12 +64,13 @@ jobs:
           if [ -z "$CF_TOKEN" ] || [ -z "$CF_ACCOUNT" ]; then
             echo "configured=false" >> "$GITHUB_OUTPUT"
             {
-              echo "### ⚠️ Деплой пропущен"
+              echo "### ℹ️ Деплой через GitHub пропущен"
               echo ""
-              echo "Добавьте секреты репозитория **CLOUDFLARE_API_TOKEN** и **CLOUDFLARE_ACCOUNT_ID**"
-              echo "(Settings → Secrets and variables → Actions → New repository secret), затем запустите workflow вручную."
+              echo "Секреты **CLOUDFLARE_API_TOKEN** и **CLOUDFLARE_ACCOUNT_ID** не заданы."
+              echo "Сервер можно задеплоить без них — через Cloudflare Builds (Connect to Git):"
+              echo "Deploy command: \`node scripts/deploy-cloudflare.mjs\` (подробнее в README, раздел 2.2.1)."
             } >> "$GITHUB_STEP_SUMMARY"
-            echo "::warning::Секреты Cloudflare не заданы — деплой пропущен. Смотрите README, раздел 2."
+            echo "::notice::Секреты Cloudflare не заданы — шаг деплоя пропущен (сервер можно задеплоить через Cloudflare Builds)."
           else
             echo "configured=true" >> "$GITHUB_OUTPUT"
           fi
