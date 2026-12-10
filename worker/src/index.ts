@@ -38,10 +38,40 @@ let schemaReady = false;
  * Страховка: если миграции не применялись (например, деплой через Cloudflare
  * Builds), таблицы создаются при первом обращении к API.
  */
+/**
+ * Колонки, добавленные миграциями 0002/0003. Если база создана раньше и
+ * миграции не применялись, добавляем их на лету — иначе API упадёт на запросе.
+ */
+const ENSURE_COLUMNS: Array<{ table: string; column: string; ddl: string }> = [
+  { table: 'checkins', column: 'late_minutes', ddl: 'ALTER TABLE checkins ADD COLUMN late_minutes INTEGER' },
+  { table: 'checkins', column: 'voided', ddl: 'ALTER TABLE checkins ADD COLUMN voided INTEGER NOT NULL DEFAULT 0' },
+  { table: 'checkins', column: 'void_reason', ddl: 'ALTER TABLE checkins ADD COLUMN void_reason TEXT' },
+  { table: 'settings', column: 'allow_edits', ddl: 'ALTER TABLE settings ADD COLUMN allow_edits INTEGER NOT NULL DEFAULT 1' },
+];
+
+async function ensureColumns(db: D1Database): Promise<void> {
+  for (const item of ENSURE_COLUMNS) {
+    try {
+      const info = await db.prepare(`PRAGMA table_info(${item.table})`).all<{ name: string }>();
+      const columns = (info.results ?? []).map((row) => row.name);
+      if (columns.length && !columns.includes(item.column)) {
+        await db.prepare(item.ddl).run();
+        console.log(`Схема: добавлена колонка ${item.table}.${item.column}`);
+      }
+    } catch (err) {
+      console.error(
+        `Не удалось проверить колонку ${item.table}.${item.column}:`,
+        err instanceof Error ? err.message : err,
+      );
+    }
+  }
+}
+
 async function ensureSchema(db: D1Database): Promise<void> {
   if (schemaReady) return;
   try {
     await db.batch(SCHEMA_STATEMENTS.map((sql) => db.prepare(sql)));
+    await ensureColumns(db);
     schemaReady = true;
   } catch (err) {
     console.error('Не удалось подготовить схему:', err instanceof Error ? err.message : err);

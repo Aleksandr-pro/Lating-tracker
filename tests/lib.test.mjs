@@ -140,3 +140,21 @@ test('CSS: атрибут hidden не перебивается классами'
   const css = await readFile('web/styles.css', 'utf8');
   assert.match(css, /\[hidden\]\s*\{\s*display:\s*none\s*!important/, 'нужно глобальное правило [hidden] { display: none !important }');
 });
+
+test('wrangler.jsonc: /api/* обслуживает воркер, а не SPA-заглушка', async () => {
+  const { readFile } = await import('node:fs/promises');
+  const raw = await readFile('wrangler.jsonc', 'utf8');
+  const config = JSON.parse(
+    raw
+      .split('\n')
+      .map((line) => line.replace(/^\s*\/\/.*$/, ''))
+      .join('\n')
+      .replace(/,(\s*[}\]])/g, '$1'),
+  );
+  const rules = [].concat(config.assets?.run_worker_first ?? []);
+  assert.ok(
+    rules.includes('/api/*'),
+    'нужно assets.run_worker_first: ["/api/*"], иначе Cloudflare отдаёт index.html вместо JSON',
+  );
+  assert.equal(config.assets?.not_found_handling, 'single-page-application');
+});
