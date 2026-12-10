@@ -57,6 +57,8 @@ async function createDatabase() {
 // сети/прав не ломала сам деплой.
 const strict = process.env.D1_STRICT === '1';
 
+const configuredId = raw.match(/"database_id"\s*:\s*"([^"]*)"/)?.[1] ?? '';
+
 try {
   let uuid = await findDatabase();
   if (uuid) {
@@ -68,6 +70,11 @@ try {
   }
 
   if (!uuid) throw new Error('пустой идентификатор базы');
+
+  if (configuredId && configuredId !== PLACEHOLDER && configuredId === uuid) {
+    console.log('· D1: database_id в конфиге уже верный — ничего не меняю');
+    process.exit(0);
+  }
 
   let patched;
   if (/"database_id"\s*:/.test(raw)) {

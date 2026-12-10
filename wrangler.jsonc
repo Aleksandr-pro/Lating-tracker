@@ -8,7 +8,7 @@
   },
   "compatibility_date": "2025-09-01",
   "compatibility_flags": ["nodejs_compat"],
-  "workers_dev": true,
+  // Оставляем значения панели Cloudflare, чтобы деплой не «перезаписывал» их.
   "observability": {
     "enabled": true
   },
@@ -20,9 +20,12 @@
   },
   "d1_databases": [
     {
-      "binding": "DB",
+      // Имя переменной, под которым база видна воркеру (env.lating_bd).
+      // Воркер определяет базу сам, поэтому имя может быть любым.
+      "binding": "lating_bd",
       "database_name": "lating-db",
-      "database_id": "00000000-0000-0000-0000-000000000000",
+      // База из панели Cloudflare: lating-db
+      "database_id": "8d234402-472f-48c7-b447-3fbb643c7cc9",
       "migrations_dir": "worker/migrations"
     }
   ],

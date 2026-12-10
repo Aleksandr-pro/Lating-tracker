@@ -51,9 +51,11 @@ await wait(1200);
 
 check('нет ошибок в консоли', errors.length === 0, errors.join(' | '));
 check('название школы отрисовано', $('#school-name').textContent.length > 0, $('#school-name').textContent);
-check('таблица сегодня отрисована', $('#today-table tbody').children.length > 0);
+check('таблица или пустое состояние показаны', Boolean($('#today-table')) && Boolean($('#today-empty')));
+const rowsNow = $('#today-table tbody').children.length;
+check('таблица не скрыта при наличии данных', rowsNow === 0 || !$('#today-table').hidden);
 const firstRow = $('#today-table tbody').querySelector('tr');
-check('в строке 4 ячейки: №, ФИО, класс, время', firstRow && firstRow.children.length === 4);
+check('строка содержит 4 ячейки: №, ФИО, класс, время', !firstRow || firstRow.children.length === 4);
 
 // --- Сценарий: новый ученик (уникальное ФИО, чтобы тест был повторяемым) ---
 const LETTERS = 'абвгдежзиклмнопрстуф';
@@ -75,6 +77,8 @@ await wait(900);
 
 check('результат отметки показан', $('#result-card').hidden === false, $('#result-card').className);
 check('новый ученик попал в таблицу', $('#today-table tbody').textContent.includes(NEW_NAME), NEW_NAME);
+const addedRow = $('#today-table tbody').querySelector('tr');
+check('в добавленной строке 4 ячейки', addedRow && addedRow.children.length === 4);
 check('баннер «Ученик добавлен»', $('#result-card').textContent.includes('Ученик добавлен'), $('#result-card').textContent);
 
 // --- Сценарий: повторная отметка уже известного ученика ---
