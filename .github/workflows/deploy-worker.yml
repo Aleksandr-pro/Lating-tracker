@@ -42,13 +42,13 @@ jobs:
       - name: Интеграционные тесты API и интерфейса
         run: |
           npm run db:migrate:local
-          npx wrangler dev --local --port 8787 > wrangler-dev.log 2>&1 &
+          npx wrangler dev --local --port 8787 --ip 127.0.0.1 > wrangler-dev.log 2>&1 &
           for i in $(seq 1 30); do
             curl -sf http://127.0.0.1:8787/api/health > /dev/null && break
             sleep 1
           done
-          node tests/api.integration.mjs
-          node tests/ui.smoke.mjs
+          node tests/api.integration.mjs || { cat wrangler-dev.log; exit 1; }
+          node tests/ui.smoke.mjs || { cat wrangler-dev.log; exit 1; }
           kill %1 || true
 
   deploy:
