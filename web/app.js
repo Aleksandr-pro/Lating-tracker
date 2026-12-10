@@ -55,13 +55,22 @@
   }
 
   function apiUrl(path) {
-    return DEFAULT_API_BASE ? DEFAULT_API_BASE + path : path;
+    // В установленном приложении интерфейс живёт на https://localhost,
+    // поэтому относительные запросы без адреса сервера уходят в никуда.
+    if (DEFAULT_API_BASE) return DEFAULT_API_BASE + path;
+    return isNative ? '' : path;
   }
 
   async function api(path, options = {}) {
+    const url = apiUrl(path);
+    if (!url) {
+      const err = new Error('Сервер не указан в сборке приложения');
+      err.status = 0;
+      throw err;
+    }
     const headers = { ...(options.headers || {}) };
     if (options.body && !headers['content-type']) headers['content-type'] = 'application/json';
-    const res = await fetch(apiUrl(path), { ...options, headers });
+    const res = await fetch(url, { ...options, headers });
     let data = null;
     const text = await res.text();
     try {
@@ -1043,7 +1052,7 @@
 
   function openSettings() {
     const cfg = state.config || {};
-    const url = DEFAULT_API_BASE || location.origin;
+    const url = DEFAULT_API_BASE || (isNative ? 'не задан в сборке' : location.origin);
     $('#about-block').innerHTML = `
       <dl>
         <dt>Версия</dt><dd>${VERSION}</dd>

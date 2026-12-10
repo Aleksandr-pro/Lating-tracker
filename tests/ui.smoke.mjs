@@ -146,6 +146,18 @@ check('есть обёртка левой колонки отметки', Boolea
 check('есть обёртка колонок истории', Boolean(historySide));
 check('отчёт вынесен из левой колонки истории', Boolean(window.document.querySelector('.view-history .history-report-card')));
 
+// --- Для APK адрес сервера обязателен: проверяем, что скрипт сборки его ставит ---
+const { execFileSync } = await import('node:child_process');
+const { readFile: readCfg } = await import('node:fs/promises');
+try {
+  execFileSync('node', ['scripts/set-api-base.mjs', ''], { stdio: 'pipe' });
+  const cfg = await readCfg('web/config.js', 'utf8');
+  check('сборка APK проставляет адрес сервера (не localhost)', /LATING_API_BASE = "https:\/\//.test(cfg), cfg);
+  check('адрес указывает на рабочий домен', cfg.includes('workers.dev'), cfg);
+} finally {
+  execFileSync('node', ['scripts/set-api-base.mjs', 'none'], { stdio: 'pipe' });
+}
+
 // --- В интерфейсе нет настройки сервера ---
 check('нет поля адреса сервера', !window.document.querySelector('#api-base'));
 check('нет поля PIN в интерфейсе', !window.document.querySelector('#admin-pin'));
