@@ -20,41 +20,17 @@ import {
   weekdayRu,
 } from './lib';
 
-const SCHEMA_SQL = `
-CREATE TABLE IF NOT EXISTS students (
-  id INTEGER PRIMARY KEY AUTOINCREMENT,
-  name TEXT,
-  name_key TEXT UNIQUE,
-  class TEXT NOT NULL,
-  created_at TEXT NOT NULL,
-  last_seen_at TEXT
-);
-CREATE INDEX IF NOT EXISTS idx_students_name_key ON students (name_key);
-CREATE TABLE IF NOT EXISTS checkins (
-  id INTEGER PRIMARY KEY AUTOINCREMENT,
-  student_id INTEGER NOT NULL REFERENCES students (id) ON DELETE CASCADE,
-  checked_at TEXT NOT NULL,
-  local_date TEXT NOT NULL,
-  local_time TEXT NOT NULL,
-  late_minutes INTEGER,
-  day_key TEXT NOT NULL,
-  method TEXT NOT NULL DEFAULT 'search',
-  device_id TEXT,
-  created_at TEXT NOT NULL,
-  voided INTEGER NOT NULL DEFAULT 0
-);
-CREATE UNIQUE INDEX IF NOT EXISTS idx_checkins_unique ON checkins (student_id, day_key);
-CREATE INDEX IF NOT EXISTS idx_checkins_date ON checkins (local_date, local_time);
-CREATE INDEX IF NOT EXISTS idx_checkins_student ON checkins (student_id);
-CREATE INDEX IF NOT EXISTS idx_checkins_date_student ON checkins (local_date, student_id);
-CREATE TABLE IF NOT EXISTS settings (
-  id INTEGER PRIMARY KEY CHECK (id = 1),
-  school_name TEXT,
-  lesson_start TEXT,
-  late_after_min INTEGER,
-  updated_at TEXT NOT NULL
-);
-`;
+// Отдельные запросы: D1 exec разбивает ввод построчно, поэтому используем batch.
+const SCHEMA_STATEMENTS: string[] = [
+  `CREATE TABLE IF NOT EXISTS students (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT, name_key TEXT UNIQUE, class TEXT NOT NULL, created_at TEXT NOT NULL, last_seen_at TEXT)`,
+  `CREATE INDEX IF NOT EXISTS idx_students_name_key ON students (name_key)`,
+  `CREATE TABLE IF NOT EXISTS checkins (id INTEGER PRIMARY KEY AUTOINCREMENT, student_id INTEGER NOT NULL REFERENCES students (id) ON DELETE CASCADE, checked_at TEXT NOT NULL, local_date TEXT NOT NULL, local_time TEXT NOT NULL, late_minutes INTEGER, day_key TEXT NOT NULL, method TEXT NOT NULL DEFAULT 'search', device_id TEXT, created_at TEXT NOT NULL, voided INTEGER NOT NULL DEFAULT 0)`,
+  `CREATE UNIQUE INDEX IF NOT EXISTS idx_checkins_unique ON checkins (student_id, day_key)`,
+  `CREATE INDEX IF NOT EXISTS idx_checkins_date ON checkins (local_date, local_time)`,
+  `CREATE INDEX IF NOT EXISTS idx_checkins_student ON checkins (student_id)`,
+  `CREATE INDEX IF NOT EXISTS idx_checkins_date_student ON checkins (local_date, student_id)`,
+  `CREATE TABLE IF NOT EXISTS settings (id INTEGER PRIMARY KEY CHECK (id = 1), school_name TEXT, lesson_start TEXT, late_after_min INTEGER, updated_at TEXT NOT NULL)`,
+];
 
 let schemaReady = false;
 
@@ -65,7 +41,7 @@ let schemaReady = false;
 async function ensureSchema(db: D1Database): Promise<void> {
   if (schemaReady) return;
   try {
-    await db.exec(SCHEMA_SQL);
+    await db.batch(SCHEMA_STATEMENTS.map((sql) => db.prepare(sql)));
     schemaReady = true;
   } catch (err) {
     console.error('Не удалось подготовить схему:', err instanceof Error ? err.message : err);
