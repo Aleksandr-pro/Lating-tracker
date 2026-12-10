@@ -157,6 +157,9 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Итог сборки
+        if: always()
+        env:
+          SIGNED: ${{ steps.signing.outputs.signed }}
         run: |
           URL="https://github.com/${{ github.repository }}/releases/download/v${{ steps.artifacts.outputs.version }}/${{ steps.artifacts.outputs.name }}.apk"
           {
@@ -168,5 +171,9 @@ jobs:
             echo ""
             echo "**Веб-версия:** ${{ vars.API_BASE_URL || 'не задана' }}"
             echo ""
-            echo "Подпись: ${{ steps.signing.outputs.signed == 'true' && 'release-ключ' || 'debug-ключ' }}"
+            if [ "$SIGNED" = "true" ]; then
+              echo "Подпись: release-ключ"
+            else
+              echo "Подпись: debug-ключ"
+            fi
           } >> "$GITHUB_STEP_SUMMARY"

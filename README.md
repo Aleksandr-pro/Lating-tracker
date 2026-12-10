@@ -60,7 +60,7 @@ Settings → Secrets and variables → Actions:
 | Параметр | Значение |
 |---|---|
 | Build command | `npm ci` |
-| Deploy command | `npx wrangler deploy` |
+| Deploy command | `node scripts/deploy-cloudflare.mjs` |
 | Root directory | `/` (корень репозитория) |
 
 ⚠️ **Корень репозитория должен содержать проект** — `wrangler.jsonc`, `worker/`, `web/`.
@@ -78,6 +78,11 @@ npx wrangler d1 create lating-db          # вернёт database_id
 npx wrangler d1 migrations apply lating-db --remote
 ```
 
+Команда `node scripts/deploy-cloudflare.mjs` делает всё сама: находит или создаёт базу
+`lating-db`, подставляет её `database_id`, применяет миграции и деплоит воркер.
+Переменные `CLOUDFLARE_API_TOKEN` / `CLOUDFLARE_ACCOUNT_ID` в Cloudflare Builds уже есть.
+
+Если запускаете `npx wrangler deploy` напрямую — базу нужно создать вручную (см. выше).
 Приложение при первом запросе создаёт таблицы само, даже если миграции не запускались
 (страховка в `worker/src/index.ts`), поэтому забыть про этот шаг не страшно.
 
