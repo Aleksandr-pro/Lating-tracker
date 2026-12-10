@@ -232,8 +232,55 @@ input:focus {
 .hint.center { text-align: center; }
 .hint.error { color: var(--danger); }
 
-.class-block { margin-top: 16px; animation: pop 0.15s ease-out; }
-.class-chips { display: flex; flex-wrap: wrap; gap: 7px; margin-top: 9px; }
+/* Анкета отметки: ФИО и класс видны одновременно */
+.form-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 112px;
+  gap: 10px;
+  align-items: end;
+}
+.form-field { min-width: 0; }
+.form-field-name .input-wrap input { font-size: 16.5px; }
+.form-field-class input {
+  text-align: center;
+  text-transform: uppercase;
+  letter-spacing: 0.5px;
+  font-weight: 600;
+  padding-left: 34px;
+  padding-right: 10px;
+}
+.form-field-class .input-icon { width: 16px; height: 16px; left: 11px; }
+
+input.is-invalid {
+  border-color: var(--danger) !important;
+  box-shadow: 0 0 0 3.5px color-mix(in srgb, var(--danger) 16%, transparent) !important;
+  animation: shake 0.3s ease-in-out;
+}
+input.is-recommended:not(.is-invalid) {
+  border-color: color-mix(in srgb, var(--accent) 65%, var(--line));
+}
+@keyframes shake {
+  0%, 100% { transform: translateX(0); }
+  25% { transform: translateX(-3px); }
+  75% { transform: translateX(3px); }
+}
+
+.class-chips {
+  display: flex; flex-wrap: wrap; align-items: center;
+  gap: 6px;
+  margin-top: 14px;
+  max-height: 132px;
+  overflow-y: auto;
+  padding-bottom: 2px;
+}
+.chips-label {
+  width: 100%;
+  font-size: 12px;
+  font-weight: 650;
+  color: var(--muted);
+  margin-bottom: 2px;
+}
+.class-chips .chip { padding: 6px 11px; font-size: 13px; min-width: 46px; text-align: center; }
 
 .chip {
   padding: 7px 13px;
@@ -562,6 +609,9 @@ input:focus {
     top: calc(var(--safe-top) + 112px);
   }
   .view-mark .mark-card input { font-size: 17px; }
+  .form-row { grid-template-columns: minmax(0, 1fr) 130px; gap: 12px; }
+  .form-field-class input { font-size: 17px; }
+  .class-chips { max-height: none; }
   .view-mark .btn-lg { min-height: 56px; font-size: 17px; }
 
   /* История: управление + дни слева, отчёт справа */

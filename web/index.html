@@ -54,34 +54,39 @@
         <section class="view view-mark" id="view-mark">
           <div class="mark-side">
           <div class="card mark-card">
-            <label class="field-label" for="name-input">Кто опоздал?</label>
-            <div class="input-wrap">
-              <svg class="input-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/></svg>
-              <input
-                id="name-input"
-                type="text"
-                inputmode="text"
-                autocomplete="off"
-                autocapitalize="words"
-                spellcheck="false"
-                placeholder="Начните вводить фамилию…"
-                aria-describedby="name-hint"
-                autofocus
-              />
-              <button class="clear-btn" id="clear-name" aria-label="Очистить" hidden>×</button>
-            </div>
-            <div class="suggestions" id="suggestions" hidden></div>
-            <p class="hint" id="name-hint">Новому ученику достаточно ввести фамилию, имя и класс — один раз.</p>
-
-            <div id="class-block" class="class-block" hidden>
-              <label class="field-label" for="class-input">Класс</label>
-              <div class="input-wrap">
-                <svg class="input-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 19V6a2 2 0 0 1 2-2h13v15"/><path d="M4 19a2 2 0 0 0 2 2h13"/><path d="M9 8h6"/></svg>
-                <input id="class-input" type="text" inputmode="text" autocomplete="off" placeholder="Например, 8А" list="class-list" />
+            <div class="form-row">
+              <div class="form-field form-field-name">
+                <label class="field-label" for="name-input">Кто опоздал?</label>
+                <div class="input-wrap">
+                  <svg class="input-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/></svg>
+                  <input
+                    id="name-input"
+                    type="text"
+                    inputmode="text"
+                    autocomplete="off"
+                    autocapitalize="words"
+                    spellcheck="false"
+                    placeholder="Фамилия и имя"
+                    aria-describedby="name-hint"
+                    autofocus
+                  />
+                  <button class="clear-btn" id="clear-name" aria-label="Очистить" hidden>×</button>
+                </div>
               </div>
-              <datalist id="class-list"></datalist>
-              <div class="class-chips" id="class-chips"></div>
+
+              <div class="form-field form-field-class">
+                <label class="field-label" for="class-input">Класс</label>
+                <div class="input-wrap">
+                  <svg class="input-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 19V6a2 2 0 0 1 2-2h13v15"/><path d="M4 19a2 2 0 0 0 2 2h13"/><path d="M9 8h6"/></svg>
+                  <input id="class-input" type="text" inputmode="text" autocomplete="off" placeholder="8А" aria-describedby="name-hint" />
+                </div>
+              </div>
             </div>
+
+            <div class="suggestions" id="suggestions" hidden></div>
+            <p class="hint" id="name-hint">Класс нужен только при первой отметке — дальше система подставит его сама.</p>
+
+            <div class="class-chips" id="class-chips" aria-label="Быстрый выбор класса"></div>
 
             <div class="selected" id="selected-chip" hidden></div>
 

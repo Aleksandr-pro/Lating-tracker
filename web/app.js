@@ -294,10 +294,8 @@
     } catch (err) {
       if (err.status === 422) {
         // Новый ученик: нужен класс
-        showClassBlock(true);
-        $('#class-block').scrollIntoView({ behavior: 'smooth', block: 'center' });
+        markClassMissing();
         toast('Укажите класс для нового ученика', 'error');
-        $('#class-input').focus();
       } else if (!state.online || err.message === 'Failed to fetch' || err.name === 'TypeError') {
         queuePending(payload);
       } else {
@@ -519,11 +517,21 @@
       .join('');
   }
 
-  function showClassBlock(show) {
-    $('#class-block').hidden = !show;
-    $('#name-hint').textContent = show
-      ? 'Первый раз отмечается — введите класс. Больше вводить не придётся.'
-      : 'Новому ученику достаточно ввести фамилию, имя и класс — один раз.';
+  /** Подсказка под формой: класс обязателен только для нового ученика. */
+  function setClassHint(isNewStudent) {
+    $('#name-hint').textContent = isNewStudent
+      ? 'Первый раз отмечается — укажите класс один раз, дальше система будет подставлять его сама.'
+      : 'Класс нужен только при первой отметке — дальше система подставит его сама.';
+  }
+
+  function markClassMissing() {
+    const input = $('#class-input');
+    input.classList.add('is-invalid');
+    input.focus();
+  }
+
+  function clearClassInvalid() {
+    $('#class-input').classList.remove('is-invalid');
   }
 
   function selectStudent(name, cls) {
@@ -532,7 +540,8 @@
     renderSuggestions();
     $('#suggestions').hidden = true;
     $('#name-input').value = name;
-    showClassBlock(false);
+    clearClassInvalid();
+    setClassHint(false);
     const chip = $('#selected-chip');
     chip.hidden = false;
     chip.innerHTML = `
@@ -553,7 +562,8 @@
     $('#class-input').value = '';
     $('#suggestions').hidden = true;
     $('#selected-chip').hidden = true;
-    showClassBlock(false);
+    setClassHint(false);
+    clearClassInvalid();
     $('#submit-btn').disabled = true;
     $('#clear-name').hidden = true;
     $('#name-input').focus();
@@ -840,7 +850,7 @@
         state.selected = null;
         $('#selected-chip').hidden = true;
       }
-      showClassBlock(false);
+      clearClassInvalid();
       clearTimeout(searchTimer);
       if (q.trim().length < 2) {
         updateSubmitState();
@@ -851,8 +861,14 @@
         if (nameInput.value !== q) return;
         state.suggestions = items;
         renderSuggestions();
-        // Если точного совпадения нет и ввод похож на новое ФИО — подсказываем класс
-        if (!items.length && q.trim().split(/\s+/).length >= 2) showClassBlock(true);
+        // Если точного совпадения нет и ввод похож на новое ФИО — подсказываем про класс
+        if (!items.length && q.trim().split(/\s+/).length >= 2) {
+          setClassHint(true);
+          $('#class-input').classList.add('is-recommended');
+        } else {
+          setClassHint(false);
+          $('#class-input').classList.remove('is-recommended');
+        }
       }, 220);
       updateSubmitState();
     });
@@ -887,7 +903,11 @@
       }
     });
 
-    $('#class-input').addEventListener('input', updateSubmitState);
+    $('#class-input').addEventListener('input', () => {
+      clearClassInvalid();
+      syncClassChips();
+      updateSubmitState();
+    });
     $('#class-input').addEventListener('keydown', (e) => {
       if (e.key === 'Enter') {
         e.preventDefault();
@@ -898,8 +918,12 @@
     $('#class-chips').addEventListener('click', (e) => {
       const chip = e.target.closest('.chip');
       if (!chip) return;
-      $('#class-input').value = chip.dataset.cls;
-      $$('.chip').forEach((c) => c.classList.toggle('is-active', c === chip));
+      const value = chip.dataset.cls;
+      // повторный тап по выбранному классу очищает поле
+      const next = $('#class-input').value === value ? '' : value;
+      $('#class-input').value = next;
+      clearClassInvalid();
+      syncClassChips();
       updateSubmitState();
     });
 
@@ -1035,7 +1059,16 @@
     const box = $('#class-chips');
     const classes = [];
     for (let n = 1; n <= 11; n++) classes.push(String(n) + 'А', String(n) + 'Б');
-    box.innerHTML = classes.map((c) => `<button class="chip" data-cls="${c}">${c}</button>`).join('');
+    box.innerHTML =
+      '<span class="chips-label">Быстрый выбор:</span>' +
+      classes.map((c) => `<button type="button" class="chip" data-cls="${c}">${c}</button>`).join('');
+    syncClassChips();
+  }
+
+  /** Подсветка чипа, совпадающего с введённым классом. */
+  function syncClassChips() {
+    const value = ($('#class-input').value || '').toUpperCase().replace(/\s|[-_.]/g, '');
+    $$('#class-chips .chip').forEach((chip) => chip.classList.toggle('is-active', chip.dataset.cls === value));
   }
 
   // ---------------------------------------------------------------------
