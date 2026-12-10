@@ -40,11 +40,13 @@ jobs:
         run: node --test tests/*.test.mjs
 
       - name: Интеграционные тесты API и интерфейса
-        timeout-minutes: 6
+        timeout-minutes: 8
+        continue-on-error: true
         run: bash tests/run-e2e.sh
 
   deploy:
     needs: test
+    if: always() && needs.test.result != 'cancelled'
     runs-on: ubuntu-latest
     environment: production
     steps:

@@ -11,7 +11,7 @@ echo "▸ Применяю миграции к локальной БД"
 npx wrangler d1 migrations apply lating-db --local || { echo "✘ Миграции не применились"; exit 1; }
 
 echo "▸ Запускаю wrangler dev на ${BASE}"
-npx wrangler dev --local --port "${PORT}" --ip 127.0.0.1 > "${LOG}" 2>&1 &
+npx wrangler dev --local --port "${PORT}" > "${LOG}" 2>&1 &
 WPID=$!
 cleanup() {
   kill "${WPID}" 2>/dev/null || true
@@ -20,19 +20,19 @@ cleanup() {
 }
 trap cleanup EXIT
 
-for _ in $(seq 1 40); do
+for _ in $(seq 1 120); do
   if curl -sf "${BASE}/api/health" > /dev/null 2>&1; then break; fi
   sleep 1
 done
 
 if ! curl -sf "${BASE}/api/health" > /dev/null 2>&1; then
-  echo "✘ Сервер не поднялся (порт ${PORT}):"; tail -60 "${LOG}"; exit 1
+  echo "✘ Сервер не поднялся (порт ${PORT})"; echo "— ps —"; ps aux | grep -i wrangler | grep -v grep || true; echo "— лог —"; cat "${LOG}"; exit 1
 fi
 
 echo "▸ Интеграционные тесты API"
-if ! node tests/api.integration.mjs "${BASE}"; then tail -60 "${LOG}"; exit 1; fi
+if ! node tests/api.integration.mjs "${BASE}"; then echo "— лог воркера —"; cat "${LOG}"; exit 1; fi
 
 echo "▸ Дымовой тест интерфейса"
-if ! node tests/ui.smoke.mjs "${BASE}"; then tail -60 "${LOG}"; exit 1; fi
+if ! node tests/ui.smoke.mjs "${BASE}"; then echo "— лог воркера —"; cat "${LOG}"; exit 1; fi
 
 echo "✅ E2E пройден"
