@@ -22,9 +22,11 @@
   }
 
   const stored = JSON.parse(localStorage.getItem(STORE_KEY) || '{}');
-  const settings = Object.assign({ apiBase: '', adminPin: '', deviceId: randomId() }, stored);
-  // Адрес, зашитый при сборке APK, имеет приоритет, если пользователь не переопределил его вручную.
-  if (!stored.apiBase && DEFAULT_API_BASE) settings.apiBase = DEFAULT_API_BASE;
+  // Сервер — часть приложения: адрес задаётся при сборке (web/config.js) или совпадает
+  // с адресом самой страницы. В интерфейсе он не настраивается.
+  const settings = Object.assign({ deviceId: randomId() }, stored);
+  delete settings.apiBase;
+  delete settings.adminPin;
   saveSettings();
 
   const state = {
@@ -53,14 +55,12 @@
   }
 
   function apiUrl(path) {
-    const base = (settings.apiBase || '').replace(/\/+$/, '');
-    return base ? base + path : path;
+    return DEFAULT_API_BASE ? DEFAULT_API_BASE + path : path;
   }
 
   async function api(path, options = {}) {
     const headers = { ...(options.headers || {}) };
     if (options.body && !headers['content-type']) headers['content-type'] = 'application/json';
-    if (settings.adminPin) headers['x-admin-pin'] = settings.adminPin;
     const res = await fetch(apiUrl(path), { ...options, headers });
     let data = null;
     const text = await res.text();
@@ -973,14 +973,6 @@
 
     // настройки
     $('#open-settings').addEventListener('click', openSettings);
-    $('#save-settings').addEventListener('click', () => {
-      settings.apiBase = $('#api-base').value.trim();
-      settings.adminPin = $('#admin-pin').value.trim();
-      saveSettings();
-      $('#settings-sheet').hidden = true;
-      toast('Настройки сохранены');
-      init(true);
-    });
     $$('[data-close]').forEach((el) =>
       el.addEventListener('click', () => {
         el.closest('.sheet').hidden = true;
@@ -1014,18 +1006,15 @@
   }
 
   function openSettings() {
-    $('#api-base').value = settings.apiBase;
-    $('#admin-pin').value = settings.adminPin;
     const cfg = state.config || {};
-    const url = isNative ? settings.apiBase || 'не задан' : location.origin;
+    const url = DEFAULT_API_BASE || location.origin;
     $('#about-block').innerHTML = `
       <dl>
         <dt>Версия</dt><dd>${VERSION}</dd>
         <dt>Платформа</dt><dd>${esc(nativePlatform)}</dd>
         <dt>Сервер</dt><dd>${esc(url)}</dd>
         <dt>Часовой пояс</dt><dd>${esc(cfg.timeZone || '—')}</dd>
-        <dt>Защита PIN</dt><dd>${cfg.adminPinRequired ? 'включена' : 'выключена'}</dd>
-        <dt>В очереди</dt><dd>${state.pending.length}</dd>
+        <dt>Не отправлено</dt><dd>${state.pending.length}</dd>
       </dl>`;
     $('#settings-sheet').hidden = false;
   }
