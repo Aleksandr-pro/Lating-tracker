@@ -45,7 +45,7 @@ Settings → Secrets and variables → Actions:
 |---|---|---|
 | Secret | `CLOUDFLARE_API_TOKEN` | токен Cloudflare с правами **Workers Scripts: Edit**, **D1: Edit** |
 | Secret | `CLOUDFLARE_ACCOUNT_ID` | ID аккаунта Cloudflare (правая колонка на дашборде) |
-| Variable | `API_BASE_URL` | адрес воркера, заполняется автоматически после первого деплоя |
+| Variable | `API_BASE_URL` | адрес воркера; если не задана — используется `FALLBACK_API_BASE` из `scripts/set-api-base.mjs` |
 
 Токен: Cloudflare Dashboard → My Profile → API Tokens → Create Token → шаблон **Edit Cloudflare Workers** (добавить разрешение D1 Edit).
 
@@ -175,7 +175,12 @@ base64 -w0 release.keystore > release.keystore.b64
 
 ### Адрес сервера в APK
 
-При сборке адрес API берётся из `API_BASE_URL` и записывается в `web/config.js`. Если переменная не задана, адрес можно ввести в приложении: **Настройки** (шестерёнка) → «Адрес сервера».
+При сборке адрес API берётся из переменной `API_BASE_URL` и записывается в `web/config.js`.
+Если переменная не задана, подставляется адрес из `FALLBACK_API_BASE` в `scripts/set-api-base.mjs`
+(сейчас — боевой воркер `https://lating-tracker.unicodeqwirty2006.workers.dev`), поэтому APK
+никогда не остаётся с запросами на `https://localhost`.
+
+Проверить, какой адрес зашит в приложении: шестерёнка → «О приложении» → строка «Сервер».
 
 ---
 
