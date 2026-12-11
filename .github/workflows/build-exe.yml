@@ -50,6 +50,30 @@ jobs:
 
       - name: Сборка установщика
         run: npx electron-builder --win nsis --x64 --publish never
+        env:
+          CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+
+      - name: "Проверка: адрес сервера и интерфейс внутри установщика"
+        shell: pwsh
+        run: |
+          $setup = Get-ChildItem dist-desktop -Filter *.exe | Select-Object -First 1
+          if (-not $setup) { Write-Error "Установщик не найден"; exit 1 }
+          & "$env:ProgramFiles\7-Zip\7z.exe" x $setup.FullName -o"$env:RUNNER_TEMP\unpack" -y | Out-Null
+          $resource = Get-ChildItem "$env:RUNNER_TEMP\unpack\resources" -Filter app.asar | Select-Object -First 1
+          if (-not $resource) { Write-Error "В установщике нет app.asar"; exit 1 }
+          & "$env:ProgramFiles\7-Zip\7z.exe" x $resource.FullName -o"$env:RUNNER_TEMP\asar" -y | Out-Null
+          $cfg = Get-Content "$env:RUNNER_TEMP\asar\desktop\web\config.js" -Raw
+          Write-Host $cfg
+          if ($cfg -notmatch 'https://') { Write-Error "В .exe не зашит адрес сервера"; exit 1 }
+          if (-not (Test-Path "$env:RUNNER_TEMP\asar\desktop\web\desktop.html")) { Write-Error "В .exe нет кабинета"; exit 1 }
+          Write-Host "✓ Адрес сервера зашит, интерфейс на месте"
+
+      - name: Версия установщика
+        id: ver
+        shell: pwsh
+        run: |
+          $v = "1.0.${{ github.run_number }}"
+          "VERSION=$v" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
 
       - name: Итог сборки
         shell: pwsh
@@ -73,8 +97,8 @@ jobs:
         if: github.ref == 'refs/heads/main'
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: desktop-v1.0.${{ github.run_number }}
-          name: Кабинет директора v1.0.${{ github.run_number }}
+          tag_name: desktop-v${{ env.VERSION }}
+          name: Кабинет директора v${{ env.VERSION }}
           body: |
             ## Lating Tracker для компьютера (директор и завуч)
 
