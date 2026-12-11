@@ -54,19 +54,7 @@ jobs:
           CSC_IDENTITY_AUTO_DISCOVERY: 'false'
 
       - name: "Проверка: адрес сервера и интерфейс внутри установщика"
-        shell: pwsh
-        run: |
-          $setup = Get-ChildItem dist-desktop -Filter *.exe | Select-Object -First 1
-          if (-not $setup) { Write-Error "Установщик не найден"; exit 1 }
-          & "$env:ProgramFiles\7-Zip\7z.exe" x $setup.FullName -o"$env:RUNNER_TEMP\unpack" -y | Out-Null
-          $resource = Get-ChildItem "$env:RUNNER_TEMP\unpack\resources" -Filter app.asar | Select-Object -First 1
-          if (-not $resource) { Write-Error "В установщике нет app.asar"; exit 1 }
-          & "$env:ProgramFiles\7-Zip\7z.exe" x $resource.FullName -o"$env:RUNNER_TEMP\asar" -y | Out-Null
-          $cfg = Get-Content "$env:RUNNER_TEMP\asar\desktop\web\config.js" -Raw
-          Write-Host $cfg
-          if ($cfg -notmatch 'https://') { Write-Error "В .exe не зашит адрес сервера"; exit 1 }
-          if (-not (Test-Path "$env:RUNNER_TEMP\asar\desktop\web\desktop.html")) { Write-Error "В .exe нет кабинета"; exit 1 }
-          Write-Host "✓ Адрес сервера зашит, интерфейс на месте"
+        run: node scripts/verify-desktop.mjs
 
       - name: Версия установщика
         id: ver
