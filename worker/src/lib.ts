@@ -14,6 +14,8 @@ export interface Env {
   SCHOOL_TZ?: string;
   DEDUPE_MINUTES?: string;
   ADMIN_PIN?: string;
+  /** Ключ подписи токенов сессий (зашит в wrangler.jsonc vars) */
+  AUTH_SECRET?: string;
 }
 
 export type SqlValue = string | number | null;

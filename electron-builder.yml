@@ -1,0 +1,31 @@
+appId: ru.lating.tracker
+productName: Lating Tracker
+copyright: © Школа · Lating Tracker
+directories:
+  output: dist-desktop
+  buildResources: desktop/build
+files:
+  - desktop/main.js
+  - desktop/web/**
+  - package.json
+extraMetadata:
+  main: desktop/main.js
+win:
+  target:
+    - target: nsis
+      arch:
+        - x64
+  artifactName: LatingTracker-Setup-${version}.${ext}
+  icon: desktop/build/icon.ico
+nsis:
+  oneClick: false
+  perMachine: false
+  allowToChangeInstallationDirectory: true
+  createDesktopShortcut: true
+  createStartMenuShortcut: true
+  shortcutName: Lating Tracker
+  installerLanguages:
+    - ru_RU
+  language: '1049'
+  runAfterFinish: true
+  deleteAppDataOnUninstall: false

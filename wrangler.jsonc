@@ -36,6 +36,8 @@
     "SCHOOL_NAME": "Моя школа",
     "SCHOOL_TZ": "Asia/Aqtobe",
     "DEDUPE_MINUTES": "10",
-    "ADMIN_PIN": ""
+    "ADMIN_PIN": "",
+    // Ключ подписи токенов входа директора/завуча (компьютерная версия).
+    "AUTH_SECRET": "18f1ace90c8e2b003a68ea5be5a3283bc6b0865407d82b13dfffde1ce8d7d522"
   }
 }

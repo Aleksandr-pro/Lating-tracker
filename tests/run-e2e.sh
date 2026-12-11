@@ -35,4 +35,7 @@ if ! node tests/api.integration.mjs "${BASE}"; then echo "— лог ворке�
 echo "▸ Дымовой тест интерфейса"
 if ! node tests/ui.smoke.mjs "${BASE}"; then echo "— лог воркера —"; cat "${LOG}"; exit 1; fi
 
+echo "▸ Дымовой тест кабинета директора (.exe)"
+if ! node tests/desktop.smoke.mjs "${BASE}"; then echo "— лог воркера —"; cat "${LOG}"; exit 1; fi
+
 echo "✅ E2E пройден"

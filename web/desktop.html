@@ -1,0 +1,272 @@
+<!doctype html>
+<html lang="ru">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Lating Tracker — кабинет директора</title>
+    <link rel="icon" href="icons/icon-192.png" />
+    <link rel="stylesheet" href="desktop.css" />
+  </head>
+  <body>
+    <!-- ЭКРАН ВХОДА -->
+    <div class="auth" id="auth-screen" hidden>
+      <div class="auth-card">
+        <div class="auth-brand">
+          <div class="logo" aria-hidden="true">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
+              <circle cx="12" cy="12" r="9" /><path d="M12 7v5l3 2" />
+            </svg>
+          </div>
+          <div>
+            <h1>Lating Tracker</h1>
+            <p class="muted" id="auth-school">Учёт опозданий</p>
+          </div>
+        </div>
+
+        <div class="auth-tabs" role="tablist">
+          <button class="auth-tab is-active" id="tab-login" role="tab">Вход</button>
+          <button class="auth-tab" id="tab-register" role="tab" hidden>Регистрация</button>
+        </div>
+
+        <!-- Вход -->
+        <form class="auth-form" id="form-login">
+          <label class="field">
+            <span>Логин</span>
+            <input type="text" id="login-login" autocomplete="username" autocapitalize="none" spellcheck="false" required />
+          </label>
+          <label class="field">
+            <span>Пароль</span>
+            <input type="password" id="login-password" autocomplete="current-password" required />
+          </label>
+          <p class="form-error" id="login-error" hidden></p>
+          <button class="btn btn-primary btn-block" type="submit" id="login-submit">Войти</button>
+          <p class="hint center">Первый запуск — нажмите «Регистрация», чтобы создать аккаунт директора.</p>
+        </form>
+
+        <!-- Регистрация -->
+        <form class="auth-form" id="form-register" hidden>
+          <label class="field">
+            <span>Ваше имя и фамилия</span>
+            <input type="text" id="reg-name" placeholder="Например, Иванов Иван" autocomplete="name" required />
+          </label>
+          <label class="field">
+            <span>Логин</span>
+            <input type="text" id="reg-login" placeholder="латиница, без пробелов" autocomplete="username" autocapitalize="none" spellcheck="false" required />
+          </label>
+          <label class="field">
+            <span>Пароль (не короче 6 символов)</span>
+            <input type="password" id="reg-password" autocomplete="new-password" required />
+          </label>
+          <label class="field">
+            <span>Повторите пароль</span>
+            <input type="password" id="reg-password2" autocomplete="new-password" required />
+          </label>
+          <p class="form-error" id="reg-error" hidden></p>
+          <button class="btn btn-primary btn-block" type="submit" id="reg-submit">Создать аккаунт</button>
+          <p class="hint center" id="reg-hint">Первый зарегистрировавшийся становится директором.</p>
+        </form>
+      </div>
+      <p class="auth-foot">Lating Tracker · <span id="auth-version">—</span></p>
+    </div>
+
+    <!-- КАБИНЕТ -->
+    <div class="shell" id="app" hidden>
+      <aside class="sidebar">
+        <div class="side-brand">
+          <div class="logo" aria-hidden="true">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
+              <circle cx="12" cy="12" r="9" /><path d="M12 7v5l3 2" />
+            </svg>
+          </div>
+          <div class="side-brand-text">
+            <b id="side-school">Школа</b>
+            <small>Кабинет директора</small>
+          </div>
+        </div>
+
+        <nav class="side-nav">
+          <button class="side-link is-active" data-view="today">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><rect x="3" y="5" width="18" height="16" rx="2"/><path d="M8 3v4M16 3v4M3 11h18"/></svg>
+            Сегодня
+          </button>
+          <button class="side-link" data-view="all">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M3 12a9 9 0 1 0 3-6.7"/><path d="M3 4v5h5"/><path d="M12 8v4l3 2"/></svg>
+            Вся история
+          </button>
+          <button class="side-link" data-view="month">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><rect x="3" y="5" width="18" height="16" rx="2"/><path d="M3 10h18"/><path d="M8 3v4M16 3v4"/></svg>
+            По месяцам
+          </button>
+          <button class="side-link" data-view="deleted">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M3 6h18"/><path d="M8 6V4h8v2"/><path d="M19 6l-1 14H6L5 6"/><path d="M10 11v5M14 11v5"/></svg>
+            Удалённые
+          </button>
+        </nav>
+
+        <div class="side-audit">
+          <h3>Журнал действий</h3>
+          <div class="audit-list" id="audit-list"></div>
+        </div>
+
+        <div class="side-foot">
+          <div class="who">
+            <div class="avatar" id="me-avatar">—</div>
+            <div class="who-text">
+              <b id="me-name">—</b>
+              <small id="me-role">—</small>
+            </div>
+          </div>
+          <button class="btn btn-ghost btn-small" id="logout-btn">Выйти</button>
+        </div>
+      </aside>
+
+      <main class="main">
+        <header class="topbar">
+          <div class="topbar-title">
+            <h1 id="view-title">Сегодня</h1>
+            <p class="muted" id="view-subtitle">—</p>
+          </div>
+          <div class="topbar-actions">
+            <div class="search">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/></svg>
+              <input type="search" id="search-input" placeholder="Поиск по фамилии" autocomplete="off" />
+            </div>
+            <button class="btn btn-ghost" id="refresh-btn" title="Обновить">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M21 12a9 9 0 1 1-3-6.7"/><path d="M21 4v5h-5"/></svg>
+            </button>
+            <button class="btn btn-primary" id="export-btn">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 3v12"/><path d="M7 10l5 5 5-5"/><path d="M4 21h16"/></svg>
+              Скачать CSV
+            </button>
+          </div>
+        </header>
+
+        <!-- Фильтры -->
+        <section class="filters">
+          <div class="filter-block">
+            <span class="filter-label">Класс</span>
+            <div class="filter-chips" id="grade-chips"></div>
+          </div>
+          <div class="filter-block" id="letter-block" hidden>
+            <span class="filter-label">Буква</span>
+            <div class="filter-chips" id="letter-chips"></div>
+          </div>
+          <div class="filter-block" id="month-block" hidden>
+            <span class="filter-label">Месяц</span>
+            <input type="month" id="month-input" />
+          </div>
+          <button class="btn btn-ghost btn-small" id="reset-filters" hidden>Сбросить фильтры</button>
+        </section>
+
+        <!-- Показатели -->
+        <section class="metrics">
+          <div class="metric">
+            <span class="metric-label">Опозданий</span>
+            <b class="metric-value" id="m-total">0</b>
+          </div>
+          <div class="metric">
+            <span class="metric-label">Учеников</span>
+            <b class="metric-value" id="m-students">0</b>
+          </div>
+          <div class="metric">
+            <span class="metric-label">Классов</span>
+            <b class="metric-value" id="m-classes">0</b>
+          </div>
+          <div class="metric">
+            <span class="metric-label">Удалено записей</span>
+            <b class="metric-value" id="m-deleted">0</b>
+          </div>
+          <div class="metric">
+            <span class="metric-label">Среднее время</span>
+            <b class="metric-value" id="m-avg">—</b>
+          </div>
+        </section>
+
+        <div class="content">
+          <div class="panel panel-main">
+            <div class="panel-head">
+              <h2 id="table-title">Опоздавшие</h2>
+              <span class="badge" id="row-count">0</span>
+            </div>
+            <div class="table-wrap">
+              <table class="table" id="rows-table">
+                <thead>
+                  <tr>
+                    <th class="num">№</th>
+                    <th>Фамилия и имя</th>
+                    <th>Класс</th>
+                    <th>Дата</th>
+                    <th>Время</th>
+                    <th class="num">Опоздание</th>
+                    <th class="actions-col">Действия</th>
+                  </tr>
+                </thead>
+                <tbody></tbody>
+              </table>
+              <div class="empty" id="rows-empty" hidden>
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><rect x="3" y="5" width="18" height="16" rx="2"/><path d="M8 3v4M16 3v4M3 11h18"/></svg>
+                <p id="empty-title">За этот период опоздавших нет</p>
+                <span id="empty-hint">Измените фильтры или выберите другую дату</span>
+              </div>
+            </div>
+          </div>
+
+          <div class="panel panel-side">
+            <div class="panel-head"><h2>Топ-10 опоздавших</h2></div>
+            <ol class="top-list" id="top-list"></ol>
+            <p class="hint" id="top-empty" hidden>Пока нет данных</p>
+          </div>
+        </div>
+      </main>
+    </div>
+
+    <!-- Окно правки записи -->
+    <div class="modal" id="edit-modal" hidden>
+      <div class="modal-backdrop" data-close></div>
+      <div class="modal-body" role="dialog" aria-modal="true" aria-labelledby="edit-title">
+        <div class="modal-head">
+          <h2 id="edit-title">Изменить запись</h2>
+          <button class="icon-btn" data-close aria-label="Закрыть">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"/></svg>
+          </button>
+        </div>
+        <form class="modal-form" id="edit-form">
+          <label class="field">
+            <span>Фамилия и имя</span>
+            <input type="text" id="edit-name" required />
+          </label>
+          <div class="field-row">
+            <label class="field">
+              <span>Класс</span>
+              <select id="edit-grade"></select>
+            </label>
+            <label class="field">
+              <span>Буква</span>
+              <select id="edit-letter"></select>
+            </label>
+          </div>
+          <div class="field-row">
+            <label class="field">
+              <span>Дата</span>
+              <input type="date" id="edit-date" required />
+            </label>
+            <label class="field">
+              <span>Время</span>
+              <input type="time" id="edit-time" required />
+            </label>
+          </div>
+          <p class="form-error" id="edit-error" hidden></p>
+          <div class="modal-actions">
+            <button type="button" class="btn btn-danger-ghost" id="edit-delete">Удалить запись</button>
+            <button type="submit" class="btn btn-primary" id="edit-save">Сохранить</button>
+          </div>
+        </form>
+      </div>
+    </div>
+
+    <div class="toast" id="toast" hidden></div>
+
+    <script src="config.js"></script>
+    <script src="desktop.js"></script>
+  </body>
+</html>

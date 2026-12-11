@@ -1,5 +1,5 @@
 /**
- * Прописывает адрес API в web/config.js перед сборкой APK.
+ * Прописывает адрес API в web/config.js перед сборкой APK и .exe.
  * Использование: node scripts/set-api-base.mjs https://lating-tracker.<account>.workers.dev
  */
 import { readFile, writeFile } from 'node:fs/promises';
