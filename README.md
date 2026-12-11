@@ -213,7 +213,8 @@ keytool -genkeypair -v -keystore android/keystore/lating-release.jks -alias lati
 ## 3.1. Компьютерная версия: кабинет директора (.exe)
 
 Установщик **LatingTracker-Setup-1.0.N.exe** (Windows 10/11, 64-бит) собирается workflow
-**Build Windows EXE** и лежит в релизах с тегом `desktop-v1.0.N`.
+**Build Windows EXE** и лежит в релизах с тегом `desktop-v1.0.N`
+(эти релизы помечены не как «Latest», чтобы постоянная ссылка `releases/latest` вела на APK).
 
 Что умеет кабинет:
 
