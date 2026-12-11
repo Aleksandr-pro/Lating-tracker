@@ -16,6 +16,8 @@ export interface Env {
   ADMIN_PIN?: string;
   /** Ключ подписи токенов сессий (зашит в wrangler.jsonc vars) */
   AUTH_SECRET?: string;
+  /** Сколько всего можно создать аккаунтов директора/завучей (по умолчанию 8) */
+  MAX_ACCOUNTS?: string;
 }
 
 export type SqlValue = string | number | null;

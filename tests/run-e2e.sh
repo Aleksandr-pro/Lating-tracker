@@ -11,7 +11,8 @@ echo "▸ Применяю миграции к локальной БД"
 npx wrangler d1 migrations apply lating-db --local || { echo "✘ Миграции не применились"; exit 1; }
 
 echo "▸ Запускаю wrangler dev на ${BASE}"
-npx wrangler dev --local --port "${PORT}" > "${LOG}" 2>&1 &
+# MAX_ACCOUNTS повышаем: тесты создают аккаунты при каждом запуске
+npx wrangler dev --local --port "${PORT}" --var MAX_ACCOUNTS:200 > "${LOG}" 2>&1 &
 WPID=$!
 cleanup() {
   kill "${WPID}" 2>/dev/null || true

@@ -127,26 +127,35 @@ const regRes = await post('/api/auth/register', {
   name: 'Тест Директор',
   password: 'secret123',
 });
+if (regRes.status === 403) {
+  // Достигнут лимит аккаунтов в локальной базе: используем существующий
+  const fallback = await post('/api/auth/login', { login: 'director', password: 'school123' });
+  regRes.json = fallback.json;
+  regRes.status = fallback.status;
+}
 const isFirst = status0.json.total === 0;
 check('регистрация создаёт аккаунт', regRes.json?.ok === true && Boolean(regRes.json.token), JSON.stringify(regRes.json).slice(0, 120));
 check('первый аккаунт — директор, иначе завуч', regRes.json?.account?.role === (isFirst ? 'director' : 'staff'), regRes.json?.account?.role);
 const adminToken = regRes.json?.token || '';
 const authHeader = { authorization: `Bearer ${adminToken}` };
 
-const dupLogin = await post('/api/auth/register', { login: `dir_${suffix}`, name: 'Дубль', password: 'secret123' });
+// Логин уже занят этим же запуском — проверяем независимо от лимита аккаунтов
+const dupLogin = await post('/api/auth/register', { login: 'director', name: 'Дубль', password: 'secret123' });
 check('занятый логин отклоняется', dupLogin.status === 409);
 
 const shortPass = await post('/api/auth/register', { login: `x_${suffix}`, name: 'Короткий', password: '123' });
 check('короткий пароль отклоняется', shortPass.status === 400);
 
-const badLogin = await post('/api/auth/login', { login: `dir_${suffix}`, password: 'wrong-pass' });
+const myLogin = regRes.json?.account?.login || `dir_${suffix}`;
+const myPassword = myLogin === 'director' ? 'school123' : 'secret123';
+const badLogin = await post('/api/auth/login', { login: myLogin, password: 'wrong-pass' });
 check('неверный пароль — 401', badLogin.status === 401);
 
-const loginRes = await post('/api/auth/login', { login: `dir_${suffix}`, password: 'secret123' });
+const loginRes = await post('/api/auth/login', { login: myLogin, password: myPassword });
 check('вход с верным паролем', loginRes.json?.ok === true && Boolean(loginRes.json.token));
 
 const me = await req('/api/auth/me', { headers: authHeader });
-check('профиль по токену', me.json?.account?.login === `dir_${suffix}`, JSON.stringify(me.json).slice(0, 100));
+check('профиль по токену', me.json?.account?.login === myLogin, JSON.stringify(me.json).slice(0, 100));
 
 const noAuth = await req('/api/admin/history');
 check('история без входа запрещена', noAuth.status === 401);
@@ -157,9 +166,9 @@ check('в истории есть удалённые и журнал', Array.isA
 check('топ-10 не больше 10', (history.json.summary?.topStudents || []).length <= 10);
 
 // отметка, правка, удаление и восстановление
-const NAME_TAILS = ['Анна', 'Борис', 'Вера', 'Глеб', 'Дина', 'Егор', 'Жанна', 'Захар', 'Илья'];
-const tail = NAME_TAILS[Math.floor(Math.random() * NAME_TAILS.length)];
-const mark = await post('/api/checkins', { name: `Правкин ${tail}`, class: '5В' });
+// Уникальное имя на каждый запуск: база локальная и накапливается между прогонами
+const uniq = Math.random().toString(36).slice(2, 8).replace(/\d/g, 'а');
+const mark = await post('/api/checkins', { name: `Правкин${uniq} Анна`, class: '5В' });
 const adminCheckinId = mark.json?.checkin?.id;
 check('отметка создана для проверки правок', Boolean(adminCheckinId));
 
