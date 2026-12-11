@@ -6,6 +6,8 @@ on:
     paths:
       - 'web/**'
       - 'desktop/**'
+      # версия и адрес сервера берутся из сборки, но правки API тоже стоит пересобрать
+      - 'worker/**'
       - 'scripts/prepare-desktop.mjs'
       - 'scripts/set-api-base.mjs'
       - 'electron-builder.yml'
