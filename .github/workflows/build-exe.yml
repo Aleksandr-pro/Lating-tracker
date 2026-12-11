@@ -48,6 +48,16 @@ jobs:
           cat web/config.js
           node scripts/prepare-desktop.mjs
 
+      - name: Версия установщика
+        id: ver
+        shell: pwsh
+        run: |
+          $v = "1.0.${{ github.run_number }}"
+          "VERSION=$v" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          # Имя файла установщика берётся из package.json — проставляем версию сборки
+          npm version $v --no-git-tag-version --allow-same-version | Out-Null
+          Write-Host "✓ Версия установщика: $v"
+
       - name: Сборка установщика
         run: npx electron-builder --win nsis --x64 --publish never
         env:
@@ -55,13 +65,6 @@ jobs:
 
       - name: "Проверка: адрес сервера и интерфейс внутри установщика"
         run: node scripts/verify-desktop.mjs
-
-      - name: Версия установщика
-        id: ver
-        shell: pwsh
-        run: |
-          $v = "1.0.${{ github.run_number }}"
-          "VERSION=$v" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
 
       - name: Итог сборки
         shell: pwsh

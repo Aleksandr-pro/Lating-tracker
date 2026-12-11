@@ -4,15 +4,37 @@
  * Окно приложения открывает файлы из папки web/ (тот же интерфейс, что и на сервере),
  * поэтому стили и адрес сервера всегда совпадают с деплоем.
  */
-const { app, BrowserWindow, shell, Menu, dialog } = require('electron');
+const { app, BrowserWindow, shell, Menu, dialog, protocol, net } = require('electron');
 const path = require('node:path');
 const fs = require('node:fs');
+const { pathToFileURL } = require('node:url');
 
 const WEB_DIR = path.join(__dirname, 'web');
-const START_PAGE = path.join(WEB_DIR, 'desktop.html');
 const ICON = path.join(__dirname, 'build', 'icon.ico');
 
 let mainWindow = null;
+
+// Свой протокол вместо file://: у страницы появляется настоящий origin,
+// поэтому работают localStorage (запоминание входа) и запросы к серверу.
+protocol.registerSchemesAsPrivileged([
+  {
+    scheme: 'app',
+    privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true },
+  },
+]);
+
+function registerAppProtocol() {
+  protocol.handle('app', (request) => {
+    const url = new URL(request.url);
+    const relative = decodeURIComponent(url.pathname).replace(/^\/+/, '') || 'desktop.html';
+    const target = path.normalize(path.join(WEB_DIR, relative));
+    // Выход за пределы папки web/ запрещён
+    if (!target.startsWith(WEB_DIR)) {
+      return new Response('Не найдено', { status: 404 });
+    }
+    return net.fetch(pathToFileURL(target).toString());
+  });
+}
 
 function createWindow() {
   mainWindow = new BrowserWindow({
@@ -37,7 +59,7 @@ function createWindow() {
     mainWindow.focus();
   });
 
-  mainWindow.loadFile(START_PAGE).catch((err) => {
+  mainWindow.loadURL('app://lating/desktop.html').catch((err) => {
     dialog.showErrorBox('Не удалось открыть интерфейс', String(err));
     app.quit();
   });
@@ -49,7 +71,7 @@ function createWindow() {
   });
 
   mainWindow.webContents.on('will-navigate', (event, url) => {
-    if (!url.startsWith('file://')) {
+    if (!url.startsWith('app://')) {
       event.preventDefault();
       if (/^https?:/i.test(url)) shell.openExternal(url);
     }
@@ -90,6 +112,7 @@ if (process.platform === 'win32') {
 app.setAppUserModelId('ru.lating.tracker');
 
 app.whenReady().then(() => {
+  registerAppProtocol();
   createWindow();
   app.on('activate', () => {
     if (BrowserWindow.getAllWindows().length === 0) createWindow();
