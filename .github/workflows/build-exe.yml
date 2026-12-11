@@ -1,0 +1,88 @@
+name: Build Windows EXE
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'web/**'
+      - 'desktop/**'
+      - 'scripts/prepare-desktop.mjs'
+      - 'scripts/set-api-base.mjs'
+      - 'electron-builder.yml'
+      - 'package.json'
+      - 'package-lock.json'
+      - '.github/workflows/build-exe.yml'
+  workflow_dispatch:
+
+concurrency:
+  group: build-exe
+  cancel-in-progress: true
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - run: npm ci
+
+      - name: Иконка приложения
+        run: node scripts/make-icons.mjs
+
+      - name: Адрес сервера и файлы для .exe
+        env:
+          API_BASE_VAR: ${{ vars.API_BASE_URL }}
+        shell: pwsh
+        run: |
+          $base = "$env:API_BASE_VAR"
+          if ([string]::IsNullOrWhiteSpace($base)) { $base = "https://lating-tracker.unicodeqwirty2006.workers.dev" }
+          node scripts/set-api-base.mjs "$base"
+          cat web/config.js
+          node scripts/prepare-desktop.mjs
+
+      - name: Сборка установщика
+        run: npx electron-builder --win nsis --x64 --publish never
+
+      - name: Итог сборки
+        shell: pwsh
+        run: |
+          $exe = Get-ChildItem dist-desktop -Filter *.exe | Select-Object -First 1
+          if (-not $exe) { Write-Error "Установщик не найден"; exit 1 }
+          $size = [math]::Round($exe.Length / 1MB, 1)
+          Write-Host "✓ $($exe.Name) — $size МБ"
+          "EXE_NAME=$($exe.Name)" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "EXE_PATH=$($exe.FullName)" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+
+      - name: Загрузить в артефакты
+        uses: actions/upload-artifact@v4
+        with:
+          name: lating-tracker-exe
+          path: dist-desktop/*.exe
+          retention-days: 90
+          if-no-files-found: error
+
+      - name: Release с установщиком
+        if: github.ref == 'refs/heads/main'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: desktop-v1.0.${{ github.run_number }}
+          name: Кабинет директора v1.0.${{ github.run_number }}
+          body: |
+            ## Lating Tracker для компьютера (директор и завуч)
+
+            💻 **Скачать:** файл `${{ env.EXE_NAME }}` ниже (установщик для Windows 10/11, 64-бит).
+            Запустите, установите, затем войдите или зарегистрируйтесь в самом окне.
+
+            📱 Android-версия: https://github.com/Aleksandr-pro/Lating-tracker/releases/latest
+
+            ### Что нового
+            Сборка из коммита `${{ github.sha }}`.
+          files: ${{ env.EXE_PATH }}

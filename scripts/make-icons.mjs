@@ -33,6 +33,19 @@ const ICON_SVG = (size, { maskable = false } = {}) => {
 </svg>`;
 };
 
+/**
+ * Иконка для .exe: Windows ждёт .ico с размерами 16…256,
+ * Electron Builder собирает его из PNG 256×256.
+ */
+async function makeDesktopIcon() {
+  const dir = path.resolve('desktop/build');
+  await mkdir(dir, { recursive: true });
+  const png256 = path.join(dir, 'icon.png');
+  await sharp(Buffer.from(ICON_SVG(512))).resize(256, 256).png().toFile(png256);
+  await sharp(Buffer.from(ICON_SVG(256))).resize(256, 256).png().toFile(path.join(dir, 'icon-256.png'));
+  console.log('✓ desktop/build/icon.png (256×256)');
+}
+
 async function renderPng(size, opts = {}) {
   const svg = Buffer.from(ICON_SVG(size, opts));
   return sharp(svg).png({ compressionLevel: 9 }).toBuffer();
@@ -125,3 +138,5 @@ main().catch((err) => {
   console.error(err);
   process.exit(1);
 });
+
+await makeDesktopIcon();

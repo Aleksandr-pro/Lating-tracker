@@ -158,3 +158,28 @@ test('wrangler.jsonc: /api/* обслуживает воркер, а не SPA-з
   );
   assert.equal(config.assets?.not_found_handling, 'single-page-application');
 });
+
+test('пароли: хеш PBKDF2 не совпадает с паролем и проверяется', async () => {
+  const { hashPassword, verifyPassword, isValidLogin, isValidPassword, normalizeLogin } = await import(
+    '../worker/src/auth.ts'
+  ).catch(async () => {
+    // tsc нет в рантайме — используем уже скомпилированный вариант через ts-импорт Node 22
+    return import('../worker/src/auth.ts');
+  });
+  const hash = await hashPassword('school123');
+  assert.notEqual(hash, 'school123');
+  assert.ok(hash.includes(':'), 'формат соль:хеш');
+  assert.equal(await verifyPassword('school123', hash), true);
+  assert.equal(await verifyPassword('school124', hash), false);
+  assert.equal(await verifyPassword('school123', ''), false);
+
+  const hash2 = await hashPassword('school123');
+  assert.notEqual(hash, hash2, 'соль разная у одинаковых паролей');
+
+  assert.equal(normalizeLogin('  Director '), 'director');
+  assert.equal(isValidLogin('director'), true);
+  assert.equal(isValidLogin('директор'), false);
+  assert.equal(isValidLogin('ab'), false);
+  assert.equal(isValidPassword('12345'), false);
+  assert.equal(isValidPassword('123456'), true);
+});

@@ -2,16 +2,18 @@
 
 Приложение для школы: ученик один раз вводит фамилию, имя и класс — дальше система узнаёт его при вводе имени и сама подставляет класс и время. Отчётность по дням и месяцам, история и выгрузка в таблицу (CSV) с отправкой в WhatsApp/на почту.
 
-Работает на **Android** (APK) и в браузере как PWA. Бэкенд — **Cloudflare Worker + D1 (SQLite)**, бесплатный тариф.
+Работает на **Android** (APK), в браузере как PWA и на **компьютере Windows** (.exe — кабинет директора с входом по логину). Бэкенд — **Cloudflare Worker + D1 (SQLite)**, бесплатный тариф.
 
 ```
 web/                 интерфейс (HTML/CSS/JS, PWA) — отдаётся воркером
 worker/src/          API на Cloudflare Workers (TypeScript)
 worker/migrations/   схема БД D1
 android/             Android-проект Capacitor (WebView-обёртка)
-scripts/             генерация иконок, подстановка адреса API
-tests/               тесты логики (node --test)
-.github/workflows/   деплой воркера и сборка APK
+desktop/             приложение Windows (Electron): main.js + собранная web/
+web/desktop.html     кабинет директора (вход, история, правки) — он же в .exe
+scripts/             генерация иконок, подстановка адреса API, подготовка .exe
+tests/               тесты логики, API и интерфейсов (node --test)
+.github/workflows/   деплой воркера, сборка APK и установщика .exe
 ```
 
 ---
@@ -208,6 +210,45 @@ keytool -genkeypair -v -keystore android/keystore/lating-release.jks -alias lati
 
 ---
 
+## 3.1. Компьютерная версия: кабинет директора (.exe)
+
+Установщик **LatingTracker-Setup-1.0.N.exe** (Windows 10/11, 64-бит) собирается workflow
+**Build Windows EXE** и лежит в релизах с тегом `desktop-v1.0.N`.
+
+Что умеет кабинет:
+
+| Раздел | Что показывает |
+|---|---|
+| Сегодня | Опоздания за текущий день |
+| Вся история | Все записи с самого начала, топ-10 опоздавших |
+| По месяцам | Отчёт за выбранный месяц |
+| Удалённые | Записи, удалённые директором, с кнопкой «Вернуть» |
+
+* **Вход по логину и паролю.** Первый зарегистрировавшийся в программе становится **директором**,
+  следующие — **завучами** (доступ одинаковый). Пароли хранятся как PBKDF2-SHA256 со случайной солью,
+  вход запоминается на 30 дней.
+* **Фильтр по классам в два шага:** сначала параллель (1…11), затем появляются буквы этого класса
+  (у 11-го — только А, Б, В). Точка на кнопке показывает, есть ли данные.
+* **Правка данных:** ФИО, класс, дата и время любой записи. Удаление — в архив с возможностью вернуть.
+* **Журнал действий:** кто вошёл, что изменил или удалил.
+* **CSV** за текущий период с учётом фильтров.
+
+Адрес сервера зашивается при сборке (тот же `scripts/set-api-base.mjs`, что и для APK),
+поэтому приложение работает сразу после установки.
+
+> Аккаунты общие с Android-версией только данными: на телефоне история остаётся открытой
+> (без входа), вход требуется только в компьютерной программе.
+
+Сборка вручную:
+
+```bash
+npm ci
+node scripts/make-icons.mjs
+npm run desktop:pack     # dist-desktop/LatingTracker-Setup-1.0.0.exe
+```
+
+---
+
 ## 4. API
 
 | Метод | Путь | Описание |
@@ -223,6 +264,20 @@ keytool -genkeypair -v -keystore android/keystore/lating-release.jks -alias lati
 | `GET` | `/api/report?from=…&to=…&class=8А` | отчёт за период |
 | `GET` | `/api/report?date=…&format=csv` | выгрузка CSV |
 | `GET` | `/api/dates` | дни, в которые были опоздания |
+| `GET` | `/api/settings` | настройки школы (в т.ч. `editsAllowed`) |
+| `PUT` | `/api/settings` | сохранить настройки школы |
+| `GET` | `/api/auth/status` | открыта ли регистрация, первый ли пользователь |
+| `POST` | `/api/auth/register` | регистрация: `{ name, login, password }` → `{ account, token }` |
+| `POST` | `/api/auth/login` | вход → `{ account, token }` |
+| `POST` | `/api/auth/logout` | выход (токен перестаёт действовать) |
+| `GET` | `/api/auth/me` | кто вошёл (по заголовку `Authorization: Bearer …`) |
+| `GET` | `/api/admin/history?view=today\|all\|month\|date&grade=9&letter=Б&q=ива&month=2026-12` | история для директора: записи, сводка, топ-10, удалённые, журнал |
+| `PATCH` | `/api/admin/checkins/:id` | изменить дату/время/класс записи |
+| `DELETE` | `/api/admin/checkins/:id` | удалить запись (в архив, с журналом) |
+| `POST` | `/api/admin/checkins/:id/restore` | вернуть удалённую запись |
+| `PATCH` | `/api/admin/students/:id` | изменить ФИО/класс ученика |
+
+Маршруты `/api/admin/*` требуют токен (`Authorization: Bearer …`) и без него отвечают `401`.
 
 Ответ `POST /api/checkins` для нового ученика без класса — `422` с кодом `CLASS_REQUIRED`.
 
@@ -239,7 +294,8 @@ curl -X POST https://lating-tracker.<аккаунт>.workers.dev/api/checkins \
 ## 5. Тесты
 
 ```bash
-npm test                              # логика: ФИО, время, отчёты, CSV
+npm test                              # логика: ФИО, пароли, отчёты, CSV
+node tests/desktop.smoke.mjs          # кабинет директора (нужен запущенный воркер)
 npx tsc --noEmit -p worker/tsconfig.json
 ```
 

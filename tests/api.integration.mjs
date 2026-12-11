@@ -117,5 +117,87 @@ check('неизвестный маршрут — 404', nf.status === 404);
 const cors = await req('/api/health');
 check('CORS-заголовок присутствует', cors.headers.get('access-control-allow-origin') === '*');
 
+// 12. Аккаунты директора и завуча (компьютерная версия)
+const suffix = Math.random().toString(36).slice(2, 7);
+const status0 = await req('/api/auth/status');
+check('статус входа доступен', status0.json?.ok === true && typeof status0.json.total === 'number');
+
+const regRes = await post('/api/auth/register', {
+  login: `dir_${suffix}`,
+  name: 'Тест Директор',
+  password: 'secret123',
+});
+const isFirst = status0.json.total === 0;
+check('регистрация создаёт аккаунт', regRes.json?.ok === true && Boolean(regRes.json.token), JSON.stringify(regRes.json).slice(0, 120));
+check('первый аккаунт — директор, иначе завуч', regRes.json?.account?.role === (isFirst ? 'director' : 'staff'), regRes.json?.account?.role);
+const adminToken = regRes.json?.token || '';
+const authHeader = { authorization: `Bearer ${adminToken}` };
+
+const dupLogin = await post('/api/auth/register', { login: `dir_${suffix}`, name: 'Дубль', password: 'secret123' });
+check('занятый логин отклоняется', dupLogin.status === 409);
+
+const shortPass = await post('/api/auth/register', { login: `x_${suffix}`, name: 'Короткий', password: '123' });
+check('короткий пароль отклоняется', shortPass.status === 400);
+
+const badLogin = await post('/api/auth/login', { login: `dir_${suffix}`, password: 'wrong-pass' });
+check('неверный пароль — 401', badLogin.status === 401);
+
+const loginRes = await post('/api/auth/login', { login: `dir_${suffix}`, password: 'secret123' });
+check('вход с верным паролем', loginRes.json?.ok === true && Boolean(loginRes.json.token));
+
+const me = await req('/api/auth/me', { headers: authHeader });
+check('профиль по токену', me.json?.account?.login === `dir_${suffix}`, JSON.stringify(me.json).slice(0, 100));
+
+const noAuth = await req('/api/admin/history');
+check('история без входа запрещена', noAuth.status === 401);
+
+const history = await req('/api/admin/history?view=all', { headers: authHeader });
+check('история доступна директору', history.json?.ok === true && Array.isArray(history.json.rows));
+check('в истории есть удалённые и журнал', Array.isArray(history.json.deleted) && Array.isArray(history.json.audit));
+check('топ-10 не больше 10', (history.json.summary?.topStudents || []).length <= 10);
+
+// отметка, правка, удаление и восстановление
+const NAME_TAILS = ['Анна', 'Борис', 'Вера', 'Глеб', 'Дина', 'Егор', 'Жанна', 'Захар', 'Илья'];
+const tail = NAME_TAILS[Math.floor(Math.random() * NAME_TAILS.length)];
+const mark = await post('/api/checkins', { name: `Правкин ${tail}`, class: '5В' });
+const adminCheckinId = mark.json?.checkin?.id;
+check('отметка создана для проверки правок', Boolean(adminCheckinId));
+
+const patched = await req(`/api/admin/checkins/${adminCheckinId}`, {
+  method: 'PATCH',
+  headers: { 'content-type': 'application/json', ...authHeader },
+  body: JSON.stringify({ time: '08:31', date: mark.json?.checkin?.date }),
+});
+check('директор меняет время отметки', patched.json?.ok === true && patched.json.time === '08:31:00', JSON.stringify(patched.json));
+
+const studentEdit = await req(`/api/admin/students/${mark.json.student.id}`, {
+  method: 'PATCH',
+  headers: { 'content-type': 'application/json', ...authHeader },
+  body: JSON.stringify({ class: '6Б' }),
+});
+check('директор меняет класс ученика', studentEdit.json?.ok === true);
+
+const removed = await req(`/api/admin/checkins/${adminCheckinId}`, {
+  method: 'DELETE',
+  headers: { 'content-type': 'application/json', ...authHeader },
+  body: JSON.stringify({ reason: 'тест' }),
+});
+check('директор удаляет отметку', removed.json?.ok === true);
+
+const afterDelete = await req('/api/admin/history?view=all', { headers: authHeader });
+check('удалённая запись видна в архиве', (afterDelete.json.deleted || []).some((r) => r.id === adminCheckinId));
+check('удалённой записи нет в основном списке', !(afterDelete.json.rows || []).some((r) => r.id === adminCheckinId));
+
+const restoredAuth = await req(`/api/admin/checkins/${adminCheckinId}/restore`, { method: 'POST', headers: authHeader });
+check('восстановление записи', restoredAuth.json?.ok === true);
+
+const withoutAuth = await req(`/api/admin/checkins/${adminCheckinId}`, { method: 'DELETE' });
+check('удаление без входа запрещено', withoutAuth.status === 401);
+
+const logout = await req('/api/auth/logout', { method: 'POST', headers: authHeader });
+check('выход выполнен', logout.json?.ok === true);
+const afterLogout = await req('/api/admin/history', { headers: authHeader });
+check('после выхода токен не действует', afterLogout.status === 401);
+
 console.log(failed ? `\n❌ Провалено проверок: ${failed}` : '\n✅ Все интеграционные проверки пройдены');
 process.exit(failed ? 1 : 0);

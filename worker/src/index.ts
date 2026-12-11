@@ -19,6 +19,22 @@ import {
   todayInTz,
   weekdayRu,
 } from './lib';
+import {
+  type Account,
+  accountByToken,
+  countAccounts,
+  createSession,
+  deleteSession,
+  findAccountByLogin,
+  hashPassword,
+  isValidLogin,
+  isValidPassword,
+  normalizeLogin,
+  toAccount,
+  tokenFromRequest,
+  touchLogin,
+  writeAudit,
+} from './auth';
 
 // Отдельные запросы: D1 exec разбивает ввод построчно, поэтому используем batch.
 const SCHEMA_STATEMENTS: string[] = [
@@ -30,6 +46,9 @@ const SCHEMA_STATEMENTS: string[] = [
   `CREATE INDEX IF NOT EXISTS idx_checkins_student ON checkins (student_id)`,
   `CREATE INDEX IF NOT EXISTS idx_checkins_date_student ON checkins (local_date, student_id)`,
   `CREATE TABLE IF NOT EXISTS settings (id INTEGER PRIMARY KEY CHECK (id = 1), school_name TEXT, lesson_start TEXT, late_after_min INTEGER, updated_at TEXT NOT NULL)`,
+  `CREATE TABLE IF NOT EXISTS accounts (id INTEGER PRIMARY KEY AUTOINCREMENT, login TEXT NOT NULL UNIQUE, name TEXT NOT NULL, role TEXT NOT NULL DEFAULT 'staff', password_hash TEXT NOT NULL, created_at TEXT NOT NULL, last_login_at TEXT)`,
+  `CREATE TABLE IF NOT EXISTS sessions (token TEXT PRIMARY KEY, account_id INTEGER NOT NULL, created_at TEXT NOT NULL, expires_at TEXT NOT NULL)`,
+  `CREATE TABLE IF NOT EXISTS audit_log (id INTEGER PRIMARY KEY AUTOINCREMENT, account_id INTEGER, account_name TEXT, action TEXT NOT NULL, target TEXT, details TEXT, created_at TEXT NOT NULL)`,
 ];
 
 let schemaReady = false;
@@ -47,6 +66,8 @@ const ENSURE_COLUMNS: Array<{ table: string; column: string; ddl: string }> = [
   { table: 'checkins', column: 'voided', ddl: 'ALTER TABLE checkins ADD COLUMN voided INTEGER NOT NULL DEFAULT 0' },
   { table: 'checkins', column: 'void_reason', ddl: 'ALTER TABLE checkins ADD COLUMN void_reason TEXT' },
   { table: 'settings', column: 'allow_edits', ddl: 'ALTER TABLE settings ADD COLUMN allow_edits INTEGER NOT NULL DEFAULT 1' },
+  { table: 'checkins', column: 'edited_at', ddl: 'ALTER TABLE checkins ADD COLUMN edited_at TEXT' },
+  { table: 'checkins', column: 'edited_by', ddl: 'ALTER TABLE checkins ADD COLUMN edited_by TEXT' },
 ];
 
 async function ensureColumns(db: D1Database): Promise<void> {
@@ -234,9 +255,9 @@ async function reportRows(
   env: Env,
   from: string,
   to: string,
-  opts: { class?: string; studentId?: number } = {},
+  opts: { class?: string; studentId?: number; includeVoided?: boolean } = {},
 ): Promise<CheckinReportRow[]> {
-  const where: string[] = ['c.local_date BETWEEN ? AND ?', 'c.voided = 0'];
+  const where: string[] = ['c.local_date BETWEEN ? AND ?', opts.includeVoided ? '1 = 1' : 'c.voided = 0'];
   const binds: (string | number)[] = [from, to];
   if (opts.class) {
     where.push('s.class = ?');
@@ -581,6 +602,386 @@ async function handleStudent(env: Env, id: number): Promise<Response> {
 }
 
 // ---------------------------------------------------------------------------
+// Аккаунты директора и завуча (компьютерная версия)
+// ---------------------------------------------------------------------------
+
+const MAX_ACCOUNTS = 8;
+
+function bearer(request: Request): string {
+  const token = tokenFromRequest(request);
+  return /^[0-9a-f]{64}$/.test(token) ? token : '';
+}
+
+async function currentAccount(env: Env, request: Request): Promise<Account | null> {
+  const token = bearer(request);
+  if (!token) return null;
+  return accountByToken(env.db, token);
+}
+
+/** Сколько аккаунтов уже есть и можно ли регистрироваться (limit — не больше 8). */
+async function handleAuthStatus(env: Env): Promise<Response> {
+  const total = await countAccounts(env.db);
+  return json({ ok: true, total, registrationOpen: total < MAX_ACCOUNTS, firstUser: total === 0 });
+}
+
+/**
+ * Регистрация: первые 8 аккаунтов. Первый зарегистрировавшийся становится
+ * директором, остальные — завучами.
+ */
+async function handleRegister(env: Env, request: Request): Promise<Response> {
+  let body: { login?: string; name?: string; password?: string };
+  try {
+    body = (await request.json()) as typeof body;
+  } catch {
+    return badRequest('Некорректный JSON');
+  }
+  const login = normalizeLogin(body.login || '');
+  const name = (body.name || '').trim().slice(0, 80);
+  const password = body.password || '';
+
+  if (!isValidLogin(login)) {
+    return badRequest('Логин: 3–32 символа, латиница, цифры, точка, дефис или подчёркивание');
+  }
+  if (!name) return badRequest('Укажите имя — оно будет видно в журнале действий');
+  if (!isValidPassword(password)) return badRequest('Пароль должен быть не короче 6 символов');
+
+  const total = await countAccounts(env.db);
+  if (total >= MAX_ACCOUNTS) return badRequest('Регистрация закрыта: достигнут лимит аккаунтов', 403);
+
+  if (await findAccountByLogin(env.db, login)) {
+    return json({ ok: false, code: 'LOGIN_TAKEN', error: 'Такой логин уже занят' }, 409);
+  }
+
+  const passwordHash = await hashPassword(password);
+  const created = nowIso();
+  const role = total === 0 ? 'director' : 'staff';
+  const row = await env.db
+    .prepare(
+      'INSERT INTO accounts (login, name, role, password_hash, created_at) VALUES (?, ?, ?, ?, ?) RETURNING *',
+    )
+    .bind(login, name, role, passwordHash, created)
+    .first<{
+      id: number;
+      login: string;
+      name: string;
+      role: string;
+      password_hash: string;
+      created_at: string;
+      last_login_at: string | null;
+    }>();
+  if (!row) return badRequest('Не удалось создать аккаунт', 500);
+
+  const account = toAccount(row);
+  const session = await createSession(env.db, account.id);
+  await touchLogin(env.db, account.id);
+  await writeAudit(env.db, account, 'register', login, { role });
+  return json({ ok: true, account, token: session.token, expiresAt: session.expiresAt });
+}
+
+async function handleLogin(env: Env, request: Request): Promise<Response> {
+  let body: { login?: string; password?: string };
+  try {
+    body = (await request.json()) as typeof body;
+  } catch {
+    return badRequest('Некорректный JSON');
+  }
+  const login = normalizeLogin(body.login || '');
+  const row = await findAccountByLogin(env.db, login);
+  // Одинаковый текст ошибки: не подсказываем, существует ли логин
+  if (!row || !(await verifyPasswordSafe(body.password || '', row.password_hash))) {
+    return json({ ok: false, code: 'BAD_CREDENTIALS', error: 'Неверный логин или пароль' }, 401);
+  }
+  const account = toAccount(row);
+  const session = await createSession(env.db, account.id);
+  await touchLogin(env.db, account.id);
+  await writeAudit(env.db, account, 'login', login);
+  return json({ ok: true, account: { ...account, lastLoginAt: nowIso() }, token: session.token, expiresAt: session.expiresAt });
+}
+
+async function verifyPasswordSafe(password: string, stored: string): Promise<boolean> {
+  try {
+    const { verifyPassword } = await import('./auth');
+    return await verifyPassword(password, stored);
+  } catch {
+    return false;
+  }
+}
+
+async function handleLogout(env: Env, request: Request): Promise<Response> {
+  const token = bearer(request);
+  if (token) await deleteSession(env.db, token);
+  return json({ ok: true });
+}
+
+async function handleMe(env: Env, request: Request): Promise<Response> {
+  const account = await currentAccount(env, request);
+  if (!account) return json({ ok: false, error: 'Требуется вход', code: 'UNAUTHORIZED' }, 401);
+  return json({ ok: true, account });
+}
+
+/** История для директора: записи, сводка и журнал действий. Только для вошедших. */
+async function handleAdminHistory(env: Env, request: Request, url: URL): Promise<Response> {
+  const account = await currentAccount(env, request);
+  if (!account) return json({ ok: false, error: 'Требуется вход', code: 'UNAUTHORIZED' }, 401);
+
+  const tzName = tz(env);
+  const today = todayInTz(tzName);
+  const view = url.searchParams.get('view') || 'today';
+  const month = url.searchParams.get('month');
+  const grade = url.searchParams.get('grade');
+  const letter = url.searchParams.get('letter');
+  const search = (url.searchParams.get('q') || '').trim();
+
+  let from = today;
+  let to = today;
+  let label = `Сегодня, ${formatDateRu(today)}, ${weekdayRu(today)}`;
+  let selectedDate: string | undefined = today;
+
+  if (view === 'all') {
+    // Вся история с самого первого опоздания
+    const first = await env.db
+      .prepare('SELECT MIN(local_date) AS d FROM checkins WHERE voided = 0')
+      .first<{ d: string | null }>();
+    from = first?.d || today;
+    to = today;
+    selectedDate = undefined;
+    label = `${formatDateRu(from)} — ${formatDateRu(to)}`;
+  } else if (view === 'month') {
+    const mb = month && monthBounds(month) ? monthBounds(month)! : monthBounds(today.slice(0, 7))!;
+    from = mb.from;
+    to = mb.to;
+    selectedDate = undefined;
+    label = formatDateLongRu(from).replace(/ \d{4}$/, ` — ${formatDateLongRu(to)}`);
+  } else if (view === 'date') {
+    const d = parseDate(url.searchParams.get('date')) || today;
+    from = d;
+    to = d;
+    selectedDate = d;
+    label = `${formatDateRu(d)}, ${weekdayRu(d)}`;
+  }
+
+  // Фильтр: сначала параллель (1…11), потом буква
+  let classFilter: string | undefined;
+  if (grade && /^\d{1,2}$/.test(grade) && letter && /^[А-ЯЁ]$/.test(letter.toUpperCase())) {
+    classFilter = `${Number(grade)}${letter.toUpperCase()}`;
+  } else if (grade && /^\d{1,2}$/.test(grade)) {
+    classFilter = undefined;
+  }
+
+  const rows = await reportRows(env, from, to, { class: classFilter });
+  // Фильтр только по параллели — отбираем классы 7А…7Г уже на месте
+  const filtered =
+    grade && !classFilter
+      ? rows.filter((r) => r.class.replace(/[А-ЯЁ]/g, '') === String(Number(grade)))
+      : rows;
+
+  const q = nameKey(search);
+  const searched = q ? filtered.filter((r) => nameKey(r.name).includes(q)) : filtered;
+  const summary = buildSummary(searched, from, to, selectedDate);
+
+  // Удалённые записи за период — директор может посмотреть и восстановить
+  const voidedRows = await reportRows(env, from, to, { class: classFilter, includeVoided: true });
+  const deleted = voidedRows
+    .filter((r) => !searched.some((s2) => s2.id === r.id))
+    .filter((r) => (grade && !classFilter ? r.class.replace(/[А-ЯЁ]/g, '') === String(Number(grade)) : true))
+    .filter((r) => (q ? nameKey(r.name).includes(q) : true))
+    .slice(0, 100);
+
+  const classes = await env.db
+    .prepare(
+      `SELECT s.class AS class, COUNT(*) AS count
+         FROM checkins c JOIN students s ON s.id = c.student_id
+        WHERE c.voided = 0 AND c.local_date BETWEEN ? AND ?
+        GROUP BY s.class`,
+    )
+    .bind(from, to)
+    .all<{ class: string; count: number }>();
+
+  const audit = await env.db
+    .prepare('SELECT id, account_name AS accountName, action, target, details, created_at AS createdAt FROM audit_log ORDER BY id DESC LIMIT 100')
+    .all<{ id: number; accountName: string | null; action: string; target: string | null; details: string | null; createdAt: string }>();
+
+  return json({
+    ok: true,
+    view,
+    from,
+    to,
+    label,
+    class: classFilter ?? null,
+    grade: grade ? Number(grade) : null,
+    letter: letter ? letter.toUpperCase() : null,
+    q: search,
+    rows: toResponseRows(searched),
+    deleted: toResponseRows(deleted),
+    summary,
+    classesWithData: (classes.results ?? []).map((c) => c.class),
+    audit: audit.results ?? [],
+  });
+}
+
+/** Правка отметки: дата, время и класс ученика. Только для вошедших. */
+async function handleUpdateCheckin(env: Env, request: Request, id: number): Promise<Response> {
+  const account = await currentAccount(env, request);
+  if (!account) return json({ ok: false, error: 'Требуется вход', code: 'UNAUTHORIZED' }, 401);
+
+  let body: { date?: string; time?: string; class?: string };
+  try {
+    body = (await request.json()) as typeof body;
+  } catch {
+    return badRequest('Некорректный JSON');
+  }
+
+  const row = await env.db
+    .prepare(
+      `SELECT c.id, c.student_id, c.local_date, c.local_time, c.checked_at, c.voided, s.name, s.class
+         FROM checkins c JOIN students s ON s.id = c.student_id WHERE c.id = ?`,
+    )
+    .bind(id)
+    .first<{
+      id: number;
+      student_id: number;
+      local_date: string;
+      local_time: string;
+      checked_at: string;
+      voided: number;
+      name: string;
+      class: string;
+    }>();
+  if (!row) return badRequest('Отметка не найдена', 404);
+
+  const date = body.date ? parseDate(body.date) : row.local_date;
+  if (!date) return badRequest('Некорректная дата');
+
+  let time = row.local_time;
+  if (body.time) {
+    const m = /^(\d{1,2}):(\d{2})(?::(\d{2}))?$/.exec(body.time.trim());
+    if (!m) return badRequest('Время в формате ЧЧ:ММ');
+    const h = Number(m[1]);
+    const mi = Number(m[2]);
+    if (h > 23 || mi > 59) return badRequest('Некорректное время');
+    time = `${String(h).padStart(2, '0')}:${String(mi).padStart(2, '0')}:${m[3] || '00'}`;
+  }
+
+  const settings = await getSettings(env.db);
+  let lateMinutes: number | null = row ? null : null;
+  if (settings?.lesson_start) {
+    const [lh, lm] = settings.lesson_start.split(':').map(Number);
+    const startMin = lh * 60 + (lm || 0);
+    const [th, tm] = time.split(':').map(Number);
+    const diff = th * 60 + tm - startMin;
+    const threshold = settings.late_after_min ?? 0;
+    lateMinutes = diff > threshold ? diff : 0;
+  }
+
+  // Дата и время правятся вместе с checked_at, чтобы сортировка оставалась верной
+  const checkedAt = `${date}T${time}`;
+  const duplicate = await env.db
+    .prepare('SELECT id FROM checkins WHERE student_id = ? AND day_key = ? AND id <> ?')
+    .bind(row.student_id, date, id)
+    .first<{ id: number }>();
+  if (duplicate) {
+    return json({ ok: false, code: 'DUPLICATE', error: 'У ученика уже есть отметка на эту дату' }, 409);
+  }
+
+  await env.db
+    .prepare('UPDATE checkins SET local_date = ?, local_time = ?, day_key = ?, checked_at = ?, late_minutes = ?, edited_at = ?, edited_by = ? WHERE id = ?')
+    .bind(date, time, date, checkedAt, lateMinutes, nowIso(), account.name, id)
+    .run();
+
+  if (body.class) {
+    const cls = normalizeClass(body.class);
+    if (!isValidClass(cls)) return badRequest('Некорректный класс');
+    await env.db.prepare('UPDATE students SET class = ? WHERE id = ?').bind(cls, row.student_id).run();
+  }
+
+  await writeAudit(env.db, account, 'checkin.update', `#${id}`, {
+    name: row.name,
+    from: { date: row.local_date, time: row.local_time, class: row.class },
+    to: { date, time, class: body.class ? normalizeClass(body.class) : row.class },
+  });
+  return json({ ok: true, id, date, time, lateMinutes });
+}
+
+/** Удаление отметки директором: запись уходит в архив (voided = 1), журнал фиксирует кто. */
+async function handleAdminDeleteCheckin(env: Env, request: Request, id: number): Promise<Response> {
+  const account = await currentAccount(env, request);
+  if (!account) return json({ ok: false, error: 'Требуется вход', code: 'UNAUTHORIZED' }, 401);
+
+  let reason: string | null = null;
+  try {
+    const body = (await request.clone().json()) as { reason?: string };
+    reason = (body?.reason || '').slice(0, 200) || null;
+  } catch {
+    /* причина не обязательна */
+  }
+
+  const row = await env.db
+    .prepare(
+      `SELECT c.id, c.local_date, c.local_time, s.name, s.class
+         FROM checkins c JOIN students s ON s.id = c.student_id WHERE c.id = ?`,
+    )
+    .bind(id)
+    .first<{ id: number; local_date: string; local_time: string; name: string; class: string }>();
+  if (!row) return badRequest('Отметка не найдена', 404);
+
+  await env.db.prepare('UPDATE checkins SET voided = 1, void_reason = ? WHERE id = ?').bind(reason, id).run();
+  await writeAudit(env.db, account, 'checkin.delete', `#${id}`, {
+    name: row.name,
+    class: row.class,
+    date: row.local_date,
+    time: row.local_time,
+    reason,
+  });
+  return json({ ok: true });
+}
+
+/** Восстановление удалённой отметки. */
+async function handleAdminRestoreCheckin(env: Env, request: Request, id: number): Promise<Response> {
+  const account = await currentAccount(env, request);
+  if (!account) return json({ ok: false, error: 'Требуется вход', code: 'UNAUTHORIZED' }, 401);
+  await env.db.prepare('UPDATE checkins SET voided = 0, void_reason = NULL WHERE id = ?').bind(id).run();
+  await writeAudit(env.db, account, 'checkin.restore', `#${id}`);
+  return json({ ok: true });
+}
+
+/** Правка данных ученика (ФИО и класс) директором. */
+async function handleAdminUpdateStudent(env: Env, request: Request, id: number): Promise<Response> {
+  const account = await currentAccount(env, request);
+  if (!account) return json({ ok: false, error: 'Требуется вход', code: 'UNAUTHORIZED' }, 401);
+
+  const body = (await request.json().catch(() => ({}))) as { name?: string; class?: string };
+  const before = await env.db
+    .prepare('SELECT id, name, class FROM students WHERE id = ?')
+    .bind(id)
+    .first<{ id: number; name: string; class: string }>();
+  if (!before) return badRequest('Ученик не найден', 404);
+
+  const updates: string[] = [];
+  const binds: (string | number)[] = [];
+  if (body.class) {
+    const cls = normalizeClass(body.class);
+    if (!isValidClass(cls)) return badRequest('Некорректный класс');
+    updates.push('class = ?');
+    binds.push(cls);
+  }
+  if (body.name) {
+    const parsed = parseFullName(body.name);
+    if (!parsed.valid) return badRequest('Некорректное ФИО');
+    updates.push('name = ?', 'name_key = ?');
+    binds.push(parsed.fullName, parsed.key);
+  }
+  if (!updates.length) return badRequest('Нет данных для обновления');
+
+  binds.push(id);
+  await env.db.prepare(`UPDATE students SET ${updates.join(', ')} WHERE id = ?`).bind(...binds).run();
+  await writeAudit(env.db, account, 'student.update', `#${id}`, {
+    from: { name: before.name, class: before.class },
+    to: { name: body.name || before.name, class: body.class ? normalizeClass(body.class) : before.class },
+  });
+  return json({ ok: true });
+}
+
+// ---------------------------------------------------------------------------
 // Роутер
 // ---------------------------------------------------------------------------
 
@@ -610,7 +1011,7 @@ export default {
             status: 204,
             headers: {
               'access-control-allow-origin': '*',
-              'access-control-allow-headers': 'content-type,x-admin-pin',
+              'access-control-allow-headers': 'content-type,x-admin-pin,authorization',
               'access-control-allow-methods': 'GET,POST,PUT,DELETE,OPTIONS',
             },
           });
@@ -674,6 +1075,26 @@ async function route(request: Request, env: Env, url: URL, path: string): Promis
 
   if (path === '/api/report' && method === 'GET') return handleReport(env, url);
   if (path === '/api/dates' && method === 'GET') return handleDates(env);
+
+  // --- компьютерная версия: вход директора и завуча ---
+  if (path === '/api/auth/status' && method === 'GET') return handleAuthStatus(env);
+  if (path === '/api/auth/register' && method === 'POST') return handleRegister(env, request);
+  if (path === '/api/auth/login' && method === 'POST') return handleLogin(env, request);
+  if (path === '/api/auth/logout' && method === 'POST') return handleLogout(env, request);
+  if (path === '/api/auth/me' && method === 'GET') return handleMe(env, request);
+  if (path === '/api/admin/history' && method === 'GET') return handleAdminHistory(env, request, url);
+
+  const adminCheckin = /^\/api\/admin\/checkins\/(\d+)$/.exec(path);
+  if (adminCheckin) {
+    const id = Number(adminCheckin[1]);
+    if (method === 'PATCH') return handleUpdateCheckin(env, request, id);
+    if (method === 'DELETE') return handleAdminDeleteCheckin(env, request, id);
+  }
+  const restoreCheckin = /^\/api\/admin\/checkins\/(\d+)\/restore$/.exec(path);
+  if (restoreCheckin && method === 'POST') return handleAdminRestoreCheckin(env, request, Number(restoreCheckin[1]));
+
+  const adminStudent = /^\/api\/admin\/students\/(\d+)$/.exec(path);
+  if (adminStudent && (method === 'PUT' || method === 'PATCH')) return handleAdminUpdateStudent(env, request, Number(adminStudent[1]));
 
   return badRequest('Не найдено', 404);
 }

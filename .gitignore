@@ -24,3 +24,7 @@ release.keystore.b64
 .env.*
 !.env.example
 tests/.tmp/
+
+# Сборка .exe
+dist-desktop/
+desktop/web/
