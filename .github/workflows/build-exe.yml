@@ -88,6 +88,8 @@ jobs:
         if: github.ref == 'refs/heads/main'
         uses: softprops/action-gh-release@v2
         with:
+          # Не перебиваем «Latest»: постоянная ссылка releases/latest должна вести на APK
+          make_latest: 'false'
           tag_name: desktop-v${{ env.VERSION }}
           name: Кабинет директора v${{ env.VERSION }}
           body: |
