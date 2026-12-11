@@ -605,7 +605,11 @@ async function handleStudent(env: Env, id: number): Promise<Response> {
 // Аккаунты директора и завуча (компьютерная версия)
 // ---------------------------------------------------------------------------
 
-const MAX_ACCOUNTS = 8;
+/** Лимит аккаунтов: обычно 8, в тестах можно увеличить (MAX_ACCOUNTS). */
+function maxAccounts(env: Env): number {
+  const n = Number(env.MAX_ACCOUNTS);
+  return Number.isFinite(n) && n > 0 ? n : 8;
+}
 
 function bearer(request: Request): string {
   const token = tokenFromRequest(request);
@@ -621,7 +625,7 @@ async function currentAccount(env: Env, request: Request): Promise<Account | nul
 /** Сколько аккаунтов уже есть и можно ли регистрироваться (limit — не больше 8). */
 async function handleAuthStatus(env: Env): Promise<Response> {
   const total = await countAccounts(env.db);
-  return json({ ok: true, total, registrationOpen: total < MAX_ACCOUNTS, firstUser: total === 0 });
+  return json({ ok: true, total, registrationOpen: total < maxAccounts(env), firstUser: total === 0 });
 }
 
 /**
@@ -646,7 +650,7 @@ async function handleRegister(env: Env, request: Request): Promise<Response> {
   if (!isValidPassword(password)) return badRequest('Пароль должен быть не короче 6 символов');
 
   const total = await countAccounts(env.db);
-  if (total >= MAX_ACCOUNTS) return badRequest('Регистрация закрыта: достигнут лимит аккаунтов', 403);
+  if (total >= maxAccounts(env)) return badRequest('Регистрация закрыта: достигнут лимит аккаунтов', 403);
 
   if (await findAccountByLogin(env.db, login)) {
     return json({ ok: false, code: 'LOGIN_TAKEN', error: 'Такой логин уже занят' }, 409);
@@ -863,7 +867,7 @@ async function handleUpdateCheckin(env: Env, request: Request, id: number): Prom
   }
 
   const settings = await getSettings(env.db);
-  let lateMinutes: number | null = row ? null : null;
+  let lateMinutes: number | null = null;
   if (settings?.lesson_start) {
     const [lh, lm] = settings.lesson_start.split(':').map(Number);
     const startMin = lh * 60 + (lm || 0);
@@ -873,20 +877,35 @@ async function handleUpdateCheckin(env: Env, request: Request, id: number): Prom
     lateMinutes = diff > threshold ? diff : 0;
   }
 
-  // Дата и время правятся вместе с checked_at, чтобы сортировка оставалась верной
-  const checkedAt = `${date}T${time}`;
+  // У ученика не может быть двух отметок на одну дату
   const duplicate = await env.db
-    .prepare('SELECT id FROM checkins WHERE student_id = ? AND day_key = ? AND id <> ?')
+    .prepare('SELECT id FROM checkins WHERE student_id = ? AND local_date = ? AND id <> ?')
     .bind(row.student_id, date, id)
     .first<{ id: number }>();
   if (duplicate) {
     return json({ ok: false, code: 'DUPLICATE', error: 'У ученика уже есть отметка на эту дату' }, 409);
   }
 
-  await env.db
-    .prepare('UPDATE checkins SET local_date = ?, local_time = ?, day_key = ?, checked_at = ?, late_minutes = ?, edited_at = ?, edited_by = ? WHERE id = ?')
-    .bind(date, time, date, checkedAt, lateMinutes, nowIso(), account.name, id)
-    .run();
+  // day_key пересчитываем по тем же правилам, что и при отметке: окно DEDUPE_MINUTES
+  const dedupe = envInt(env.DEDUPE_MINUTES, 0);
+  const [th, tm] = time.split(':').map(Number);
+  const minutes = th * 60 + (tm || 0);
+  const dayKey = dedupe > 0 ? `${date}#${Math.floor(minutes / dedupe)}` : date;
+  // Дата и время правятся вместе с checked_at, чтобы сортировка оставалась верной
+  const checkedAt = `${date}T${time}`;
+
+  try {
+    await env.db
+      .prepare('UPDATE checkins SET local_date = ?, local_time = ?, day_key = ?, checked_at = ?, late_minutes = ?, edited_at = ?, edited_by = ? WHERE id = ?')
+      .bind(date, time, dayKey, checkedAt, lateMinutes, nowIso(), account.name, id)
+      .run();
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    if (/UNIQUE/i.test(message)) {
+      return json({ ok: false, code: 'DUPLICATE', error: 'У ученика уже есть отметка на это время' }, 409);
+    }
+    throw err;
+  }
 
   if (body.class) {
     const cls = normalizeClass(body.class);
