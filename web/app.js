@@ -465,6 +465,48 @@
     return best / q.length;
   }
 
+  /** «Слитная» похожесть: «петрови» без пробела так же указывает на «Петров Иван». */
+  function compactScore(query, candidate) {
+    const q = String(query || '').toLowerCase().replace(/ё/g, 'е').replace(/[^a-zа-я]/g, '');
+    const c = String(candidate || '').toLowerCase().replace(/ё/g, 'е').replace(/[^a-zа-я]/g, '');
+    if (!q || !c) return 0;
+    if (c.startsWith(q)) return 0.85 + 0.15 * (q.length / c.length);
+    const dist = osaDistance(q, c.slice(0, q.length + 1));
+    const sim = 1 - dist / Math.max(1, Math.min(q.length, c.length + 1));
+    return sim > 0 ? sim : 0;
+  }
+
+  /**
+   * Сравнение без пробелов «по кусочкам»: ввод посимвольно покрывает слова ФИО.
+   * «петрови» → «Петров Иван» = 1.0, «Петров Виктор» = 0.86.
+   */
+  function segmentedScore(query, candidate) {
+    const t = String(query || '').toLowerCase().replace(/ё/g, 'е').replace(/[^a-zа-я]/g, '');
+    const words = nameWords(candidate);
+    if (!t || !words.length || t.length < 3) return 0;
+    let best = 0;
+    for (const seq of [words, [...words].reverse()]) {
+      for (let start = 0; start < seq.length; start++) {
+        let pos = 0;
+        for (let wi = start; wi < seq.length && pos < t.length; wi++) {
+          const w = seq[wi];
+          let k = 0;
+          while (k < w.length && pos + k < t.length && w[k] === t[pos + k]) k++;
+          if (k === 0) break;
+          pos += k;
+          if (k < w.length) break;
+        }
+        if (pos > best) best = pos;
+      }
+    }
+    return best / t.length;
+  }
+
+  /** Единая оценка: слова, слитный ввод и покрытие без пробела — берём лучшее. */
+  function unifiedScore(query, candidate) {
+    return Math.max(nameScore(query, candidate), compactScore(query, candidate), segmentedScore(query, candidate));
+  }
+
   /** ФИО совпадает точно (регистр, ё и порядок слов не важны). */
   function nameEquals(a, b) {
     const norm = (v) => nameWords(v).sort().join(' ');
@@ -488,8 +530,9 @@
     // Сначала — чьё-то слово ФИО начинается с набранного (самое частое и мгновенное)
     const prefixed = pool.filter((s) => nameWords(s.name).some((w) => w.startsWith(typed)));
     const rest = prefixed.length >= 6 ? [] : pool.filter((s) => !prefixed.includes(s));
-    return [...prefixed, ...rest]
-      .map((s) => ({ s, sc: nameScore(q, s.name) }))
+    const pool2 = [...prefixed, ...rest];
+    return pool2
+      .map((s) => ({ s, sc: unifiedScore(q, s.name) }))
       .filter((r) => r.sc >= 0.62)
       .sort((a, b) => b.sc - a.sc)
       .slice(0, 6)
@@ -506,36 +549,59 @@
     if (!pool.length || !qw.length) return null;
     const typed = qw[qw.length - 1];
     if (typed.length < 2) return null;
-    // Быстрый отбор: последнее набранное слово — начало слова в ФИО.
-    // Сравниваем только по этим кандидатам, а не по всей школе (мгновенно даже на 1000 учеников).
-    const candidates = pool.filter((s) => nameWords(s.name).some((w) => w.startsWith(typed)));
+    // Кандидаты: набранное слово — начало слова в ФИО («оси» → Осипов).
+    // Сравниваем только их, а не всю школу — мгновенно даже на 1000 учеников.
+    let candidates = pool.filter((s) => nameWords(s.name).some((w) => w.startsWith(typed)));
+    if (!candidates.length) {
+      // Слитный ввод без пробела: «петровв», «осиповал» — ищем покрытие ФИО посимвольно
+      const flat = String(q).toLowerCase().replace(/ё/g, 'е').replace(/[^a-zа-я]/g, '');
+      if (flat.length >= 4) candidates = pool.filter((s) => segmentedScore(flat, s.name) >= 0.9);
+    }
     if (!candidates.length) return null;
-    if (candidates.length === 1) return candidates[0];
     const scored = candidates
-      .map((s) => ({ s, sc: nameScore(q, s.name) }))
+      .map((s) => ({ s, sc: unifiedScore(q, s.name) }))
       .sort((a, b) => b.sc - a.sc);
     const first = scored[0];
+    if (!first) return null;
+
+    // Правило «недопечатанного слова»: если набрано только начало фамилии,
+    // а вариантов несколько (Петров Иван / Петров Виктор) — ждём имя или несколько букв.
+    const covered = segmentedScore(q, first.s.name) >= 0.999;
+    const lastWordFull = nameWords(first.s.name).some((w) => w === typed);
+    const others = scored.slice(1).filter((r) => r.sc >= first.sc - 0.12);
+    if (covered && !lastWordFull && others.length) return null;
+
+    // Уверенно, если кандидат один или он явно лучше остальных
+    if (scored.length === 1) return first.s;
     const second = scored[1];
-    // Явный лидер нужен, только если кандидатов несколько
-    if (!first || (second && second.sc - first.sc < 0.08)) return null;
-    return first.s;
+    if (second && second.sc - first.sc >= 0.08) return first.s;
+    if (covered && lastWordFull && (!second || second.sc - first.sc >= 0.02)) return first.s;
+    return null;
   }
 
   /** То же раннее распознавание, но по списку из ответа сервера. */
   function earlyPickFrom(items, q) {
+    if (!items || !items.length) return null;
     const qw = nameWords(q);
-    if (!items || !items.length || !qw.length) return null;
+    if (!qw.length) return null;
     const typed = qw[qw.length - 1];
     if (typed.length < 2) return null;
-    const scored = items
-      .map((s) => ({ s, sc: nameScore(q, s.name) }))
+    const candidates = items.filter((s) => nameWords(s.name).some((w) => w.startsWith(typed)));
+    if (!candidates.length) return null;
+    const scored = candidates
+      .map((s) => ({ s, sc: unifiedScore(q, s.name) }))
       .sort((a, b) => b.sc - a.sc);
     const first = scored[0];
-    if (!first || first.sc < 0.72) return null;
-    if (!nameWords(first.s.name).some((w) => w.startsWith(typed))) return null;
+    if (!first) return null;
+    const covered = segmentedScore(q, first.s.name) >= 0.999;
+    const lastWordFull = nameWords(first.s.name).some((w) => w === typed);
+    const others = scored.slice(1).filter((r) => r.sc >= first.sc - 0.12);
+    if (covered && !lastWordFull && others.length) return null;
+    if (scored.length === 1) return first.s;
     const second = scored[1];
-    if (second && second.sc - first.sc < 0.08) return null;
-    return first.s;
+    if (second && second.sc - first.sc >= 0.08) return first.s;
+    if (covered && lastWordFull && (!second || second.sc - first.sc >= 0.02)) return first.s;
+    return null;
   }
 
   /** Карточка «похоже, это он» — заполняется сама по первым буквам. */
@@ -1236,6 +1302,8 @@
       state.autoPick = null;
       renderAutoPick();
       if (q.trim().length < 1) {
+        state.autoPick = null;
+        renderAutoPick();
         updateSubmitState();
         return;
       }

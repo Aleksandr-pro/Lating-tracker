@@ -12,6 +12,9 @@ import {
   parseDate,
   parseFullName,
   pickAutoMatch,
+  segmentedScore,
+  unifiedNameScore,
+  compactNameScore,
   rankNameMatches,
   wordSimilarity,
   osaDistance,
@@ -296,4 +299,30 @@ test('pickAutoMatch не подменяет ученика при совпаде
   assert.equal(pickAutoMatch('Кузнецоввргн Пётр', items).best, null);
   // Опечатка в фамилии при верном имени — распознаём
   assert.equal(pickAutoMatch('Кузнецоввpгн Олег', items).best?.item.name, 'Кузнецоввргн Олег');
+});
+
+// --- Единая система: понимание ввода без пробела ---
+
+test('segmentedScore понимает ввод без пробела', () => {
+  // «петрови» — это «Петров И…», пробел не нужен
+  assert.equal(segmentedScore('петрови', 'Петров Иван'), 1);
+  assert.equal(segmentedScore('иванпетров', 'Петров Иван'), 1);
+  assert.equal(segmentedScore('оси', 'Осипов Александр'), 1);
+  // Другой ученик покрывает ввод лишь частично
+  assert.ok(segmentedScore('петрови', 'Петров Виктор') < 0.9);
+  // Чужая фамилия — 0
+  assert.equal(segmentedScore('смирнов', 'Петров Иван'), 0);
+});
+
+test('compactNameScore сравнивает без пробелов и с опечаткой', () => {
+  assert.ok(compactNameScore('петров', 'Петров Иван') > 0.9);
+  assert.ok(compactNameScore('петровв', 'Петров Виктор') > 0.85);
+  assert.ok(compactNameScore('смирнов', 'Петров Иван') < 0.5);
+});
+
+test('unifiedNameScore — единая оценка: слова, слитно и по кусочкам', () => {
+  assert.equal(unifiedNameScore('оси', 'Осипов Александр'), 1);
+  assert.equal(unifiedNameScore('петрови', 'Петров Иван'), 1);
+  assert.ok(unifiedNameScore('пеьров', 'Петров Иван') > 0.8);
+  assert.ok(unifiedNameScore('смирнов', 'Петров Иван') < 0.5);
 });
