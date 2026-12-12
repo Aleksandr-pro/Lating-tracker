@@ -191,25 +191,10 @@ input:focus {
 }
 .clear-btn:active { background: var(--line); }
 
-/* Подсказки */
-.suggestions {
-  margin-top: 8px;
-  border: 1px solid var(--line);
-  border-radius: var(--radius-sm);
-  overflow: hidden;
-  background: var(--surface);
-  animation: pop 0.12s ease-out;
-}
+/* Карточка-ответ (подсказок-списков больше нет) */
 @keyframes pop { from { opacity: 0; transform: translateY(-4px); } to { opacity: 1; transform: none; } }
 
-.suggestion {
-  display: flex; align-items: center; gap: 11px;
-  width: 100%; padding: 11px 13px;
-  border: 0; border-bottom: 1px solid var(--line);
-  background: var(--surface); text-align: left; cursor: pointer;
-}
-.suggestion:last-child { border-bottom: 0; }
-.suggestion:active, .suggestion:hover { background: var(--primary-soft); }
+.row-sub { font-size: 12.5px; color: var(--muted); }
 .avatar {
   width: 34px; height: 34px; flex: 0 0 auto;
   border-radius: 50%;
@@ -218,11 +203,6 @@ input:focus {
   font-weight: 700; font-size: 13px;
   text-transform: uppercase;
 }
-.suggestion-main { flex: 1; min-width: 0; }
-.suggestion-name { font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.suggestion-class { font-size: 12.5px; color: var(--muted); }
-.suggestion-fix { color: var(--primary); font-weight: 650; }
-
 /* Раннее распознавание: «оси» → Осипов Александр */
 .auto-pick {
   display: flex; align-items: center; gap: 12px;
@@ -823,7 +803,6 @@ body.edits-disabled .tl-del { display: none !important; }
   .table .time { font-size: 15.5px; }
 
   /* Подсказки в две колонки, чтобы длинный список не растягивал экран */
-  .suggestions { max-height: 320px; overflow-y: auto; }
 }
 
 /* Большой планшет и ландшафт: чуть больше воздуха */

@@ -75,12 +75,12 @@ for (let i = 0; i < 20; i++) {
   probeInput.value = surname.slice(0, 3).toLowerCase();
   probeInput.dispatchEvent(new window.Event('input', { bubbles: true }));
   await wait(200);
-  if ($('#auto-pick').hidden === false || $('#suggestions').hidden === false) {
+  if ($('#auto-pick').hidden === false) {
     dictReady = true;
     break;
   }
 }
-check('словарь учеников загружен', dictReady, String($('#suggestions').hidden));
+check('словарь учеников загружен', dictReady, String($('#auto-pick').hidden));
 
 const input = $('#name-input');
 // 1. Первые три буквы фамилии — ученик уже понятен, пробел не нужен
@@ -97,14 +97,15 @@ $('#auto-pick-go').click();
 await wait(900);
 check('отметка отправлена с карточки', $('#result-card').hidden === false, $('#result-card').textContent);
 
-// 3. Две буквы — тоже подсказка в списке (без пробела и без Enter)
+// 3. Две буквы — карточка уже есть (ввод сразу распознаётся)
 input.value = surname.slice(0, 2).toLowerCase();
 input.dispatchEvent(new window.Event('input', { bubbles: true }));
 await wait(200);
-check('с двух букв есть подсказка', $('#suggestions').hidden === false || $('#auto-pick').hidden === false);
+check('с двух букв карточка есть', $('#auto-pick').hidden === false);
+check('список подсказок убран — одна карточка', !$('#suggestions'));
 
 // 4. Чужая буква — карточки нет (не угадываем наугад)
-input.value = 'щщ';
+input.value = 'цщ';
 input.dispatchEvent(new window.Event('input', { bubbles: true }));
 await wait(300);
 check('незнакомое начало — без ложного распознавания', $('#auto-pick').hidden === true, $('#auto-pick').textContent);
@@ -124,12 +125,24 @@ let flatCard = $('#auto-pick');
 check('без пробела распознан ученик', flatCard.hidden === false, String(flatCard.hidden));
 check('без пробела — верный ученик', flatCard.textContent.includes(name), flatCard.textContent);
 
-// 7. Попытка «фамилия + чужая буква имени» — другого ученика не подставляет
+// 7. Уникальная фамилия распознаётся, даже если дальше набрано с ошибкой
 input.value = flatSurname + 'яя';
 input.dispatchEvent(new window.Event('input', { bubbles: true }));
 await wait(300);
 const wrongCard = $('#auto-pick');
-check('неверное продолжение не распознаётся', wrongCard.hidden === false ? !wrongCard.textContent.includes(name) : true, wrongCard.textContent);
+check('фамилия узнаётся и с мусором после неё', wrongCard.hidden === false && wrongCard.textContent.includes(name), wrongCard.textContent);
+
+// 7.5 Порядок не важен: «Тимур + фамилия» тоже находит ученика
+input.value = 'тимур ' + flatSurname.slice(0, 4);
+input.dispatchEvent(new window.Event('input', { bubbles: true }));
+await wait(300);
+check('порядок не важен (имя, потом фамилия)', $('#auto-pick').hidden === false && $('#auto-pick').textContent.includes(name), $('#auto-pick').textContent);
+
+// 7.6 Слитно, без пробела: имя + фамилия
+input.value = 'тимур' + flatSurname.slice(0, 4);
+input.dispatchEvent(new window.Event('input', { bubbles: true }));
+await wait(300);
+check('слитно «имя+фамилия» распознано', $('#auto-pick').hidden === false && $('#auto-pick').textContent.includes(name), $('#auto-pick').textContent);
 
 // 8. Скорость: карточка появляется сразу, без задержки на сеть
 input.value = flatSurname.slice(0, 3);
