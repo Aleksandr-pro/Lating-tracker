@@ -39,7 +39,7 @@ test('normalizeClass и isValidClass', () => {
   assert.equal(normalizeClass('11-б'), '11Б');
   assert.equal(normalizeClass(' 10 '), '10');
   assert.equal(isValidClass('8а'), true);
-  assert.equal(isValidClass('5'), true);
+  assert.equal(isValidClass('5'), false, 'класс без буквы не существует');
   assert.equal(isValidClass('abc'), false);
   assert.equal(isValidClass('12abc'), false);
 });
@@ -182,4 +182,54 @@ test('пароли: хеш PBKDF2 не совпадает с паролем и �
   assert.equal(isValidLogin('ab'), false);
   assert.equal(isValidPassword('12345'), false);
   assert.equal(isValidPassword('123456'), true);
+});
+
+test('смены: классы распределены правильно', async () => {
+  const { SHIFT_ONE_CLASSES, SHIFT_TWO_CLASSES, ALL_CLASSES, shiftOfClass, shiftByHour, isValidClass, groupByParallel } =
+    await import('../worker/src/lib.ts');
+
+  // 1 смена
+  assert.deepEqual(SHIFT_ONE_CLASSES, [
+    '1А', '1Б', '1В', '1Г',
+    '4А', '4Б', '4В', '4Г',
+    '8А', '8Б', '8В', '8Г',
+    '9А', '9Б', '9В', '9Г',
+    '10А', '10Б', '10В',
+    '11А', '11Б', '11В',
+  ]);
+  // 2 смена
+  assert.deepEqual(SHIFT_TWO_CLASSES, [
+    '2А', '2Б', '2В',
+    '3А', '3Б', '3В',
+    '5А', '5Б', '5В', '5Г',
+    '6А', '6Б', '6В', '6Г', '6Д',
+    '7А', '7Б', '7В', '7Г',
+  ]);
+  assert.equal(ALL_CLASSES.length, 41);
+  assert.equal(new Set(ALL_CLASSES).size, 41, 'классы не повторяются');
+
+  assert.equal(shiftOfClass('1а'), 1);
+  assert.equal(shiftOfClass('9г'), 1);
+  assert.equal(shiftOfClass('11в'), 1);
+  assert.equal(shiftOfClass('6д'), 2);
+  assert.equal(shiftOfClass('7г'), 2);
+  assert.equal(shiftOfClass('5г'), 2);
+
+  // классов, которых нет в школе, не бывает
+  assert.equal(isValidClass('8Д'), false);
+  assert.equal(isValidClass('12А'), false);
+  assert.equal(isValidClass('0А'), false);
+  assert.equal(isValidClass('8а'), true);
+  assert.equal(isValidClass(' 6 д '), true);
+
+  // переключение смены по времени
+  assert.equal(shiftByHour(7), 1);
+  assert.equal(shiftByHour(11), 1);
+  assert.equal(shiftByHour(12), 2);
+  assert.equal(shiftByHour(17), 2);
+
+  // группировка по параллелям
+  const groups = groupByParallel(SHIFT_TWO_CLASSES);
+  assert.deepEqual(groups.map((g) => g.num), [2, 3, 5, 6, 7]);
+  assert.equal(groups[3].classes.length, 5, 'в 6-й параллели 5 классов');
 });

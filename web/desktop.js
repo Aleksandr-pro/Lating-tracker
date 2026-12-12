@@ -11,12 +11,46 @@
   const VERSION = window.LATING_APP_VERSION || '1.0.0';
   const TOKEN_KEY = 'lating.admin.token.v1';
 
-  const CLASS_PARALLELS = Array.from({ length: 11 }, (_, i) => i + 1);
-  const CLASS_LETTERS = ['А', 'Б', 'В', 'Г'];
+  // Классы школы по сменам (как в мобильном приложении):
+  //  1 смена — 1, 4, 8, 9, 10, 11;  2 смена — 2, 3, 5, 6, 7
+  const SHIFT_ONE = {
+    1: ['А', 'Б', 'В', 'Г'],
+    4: ['А', 'Б', 'В', 'Г'],
+    8: ['А', 'Б', 'В', 'Г'],
+    9: ['А', 'Б', 'В', 'Г'],
+    10: ['А', 'Б', 'В'],
+    11: ['А', 'Б', 'В'],
+  };
+  const SHIFT_TWO = {
+    2: ['А', 'Б', 'В'],
+    3: ['А', 'Б', 'В'],
+    5: ['А', 'Б', 'В', 'Г'],
+    6: ['А', 'Б', 'В', 'Г', 'Д'],
+    7: ['А', 'Б', 'В', 'Г'],
+  };
+
+  /** Параллели активной смены (по времени сервера). */
+  function shiftMap() {
+    return state.data && Number(state.data.shift) === 2 ? SHIFT_TWO : SHIFT_ONE;
+  }
+
+  /** Все известные классы: из базы + из справочника смен. */
+  function knownClasses() {
+    const fromDb = (state.data?.knownClasses || []).map((c) => String(c).toUpperCase());
+    const fromShift = [];
+    for (const [grade, letters] of Object.entries({ ...SHIFT_ONE, ...SHIFT_TWO })) {
+      for (const letter of letters) fromShift.push(`${grade}${letter}`);
+    }
+    return [...new Set([...fromDb, ...fromShift])];
+  }
 
   function lettersFor(grade) {
     if (!grade) return [];
-    return CLASS_LETTERS.filter((letter) => !(grade === 11 && letter === 'Г'));
+    const inDb = knownClasses()
+      .filter((c) => Number(String(c).replace(/\D/g, '')) === Number(grade))
+      .map((c) => String(c).replace(/\d/g, ''));
+    const letters = inDb.length ? inDb : shiftMap()[grade] || [];
+    return [...new Set(letters)].sort((a, b) => a.localeCompare(b, 'ru'));
   }
 
   const state = {
@@ -304,12 +338,15 @@
 
   function renderGradeChips() {
     const withData = new Set((state.data?.classesWithData || []).map((c) => Number(String(c).replace(/\D/g, ''))));
+    const parallels = Object.keys(shiftMap()).map(Number);
     $('#grade-chips').innerHTML =
       `<button class="chip ${state.grade ? '' : 'is-active'}" data-grade="">Все</button>` +
-      CLASS_PARALLELS.map((n) => {
-        const cls = `chip ${state.grade === n ? 'is-active' : ''} ${withData.has(n) ? 'has-data' : ''}`;
-        return `<button class="${cls}" data-grade="${n}">${n}</button>`;
-      }).join('');
+      parallels
+        .map((n) => {
+          const cls = `chip ${state.grade === n ? 'is-active' : ''} ${withData.has(n) ? 'has-data' : ''}`;
+          return `<button class="${cls}" data-grade="${n}">${n}</button>`;
+        })
+        .join('');
   }
 
   function renderLetterChips() {
@@ -514,7 +551,11 @@
     $('#edit-name').value = row.name;
     const grade = Number(String(row.class).replace(/\D/g, '')) || 1;
     const letter = String(row.class).replace(/\d/g, '') || 'А';
-    $('#edit-grade').innerHTML = CLASS_PARALLELS.map((n) => `<option value="${n}">${n}</option>`).join('');
+    const parallels = Object.keys(shiftMap()).map(Number);
+    // класс записи может быть из другой смены — добавляем его параллель
+    if (!parallels.includes(grade)) parallels.push(grade);
+    parallels.sort((a, b) => a - b);
+    $('#edit-grade').innerHTML = parallels.map((n) => `<option value="${n}">${n}</option>`).join('');
     $('#edit-grade').value = String(grade);
     renderEditLetters(grade, letter);
     $('#edit-date').value = row.date;

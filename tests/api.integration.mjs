@@ -25,6 +25,14 @@ async function req(path, options) {
   return { status: res.status, json, text, headers: res.headers };
 }
 
+/** Класс из активной смены — чтобы отметки проходили в любое время суток. */
+async function classInShift(base, preferred) {
+  const cfg = await (await fetch(base + '/api/config')).json();
+  const list = cfg.shiftClasses || [];
+  if (preferred && list.includes(preferred)) return preferred;
+  return list[list.length - 1] || preferred || '1А';
+}
+
 const post = (path, body) =>
   req(path, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
 
@@ -48,11 +56,15 @@ const noClass = await post('/api/checkins', { name: `${surname} ${firstName}` })
 check('новый ученик без класса — 422 CLASS_REQUIRED', noClass.status === 422 && noClass.json.code === 'CLASS_REQUIRED');
 const badClass = await post('/api/checkins', { name: `${surname} ${firstName}`, class: 'abc' });
 check('некорректный класс — 422', badClass.status === 422);
+const fakeClass = await post('/api/checkins', { name: `${surname} ${firstName}`, class: '8Д' });
+check('класс, которого нет в школе, — 422', fakeClass.status === 422);
 
-// 3. новая отметка
-const created = await post('/api/checkins', { name: `${surname} ${firstName}`, class: '8 а' });
+// 3. новая отметка (класс — из активной смены, проверка нормализации отдельно)
+const shiftNow = (await req('/api/config')).json;
+const mainClass = (shiftNow.shiftClasses || ['1А']).slice(-1)[0];
+const created = await post('/api/checkins', { name: `${surname} ${firstName}`, class: mainClass.toLowerCase() });
 check('новый ученик отмечен (200)', created.status === 200 && created.json.ok === true, created.text);
-check('класс нормализован в «8А»', created.json.student?.class === '8А', created.json.student?.class);
+check('класс нормализован в верхний регистр', created.json.student?.class === mainClass, `${created.json.student?.class} vs ${mainClass}`);
 check('флаг isNew', created.json.isNew === true);
 check('время в формате HH:MM:SS', /^\d{2}:\d{2}:\d{2}$/.test(created.json.checkin?.time || ''));
 check('ответ содержит отчёт за сегодня', Array.isArray(created.json.report?.rows));
@@ -75,8 +87,8 @@ check('отчёт за сегодня 200', today.status === 200 && today.json.r
 check('сводка содержит классы', Array.isArray(today.json.summary.byClass));
 const month = await req(`/api/report?month=${cfg.json.today.slice(0, 7)}`);
 check('отчёт за месяц 200', month.status === 200 && month.json.rows.length >= today.json.rows.length);
-const byClass = await req(`/api/report?date=${cfg.json.today}&class=8А`);
-check('фильтр по классу работает', byClass.json.rows.every((r) => r.class === '8А'));
+const byClass = await req(`/api/report?date=${cfg.json.today}&class=${encodeURIComponent(mainClass)}`);
+check('фильтр по классу работает', byClass.json.rows.every((r) => r.class === mainClass));
 const badDate = await req('/api/report?date=2026-02-30');
 check('некорректная дата игнорируется (сегодня)', badDate.json.date === cfg.json.today);
 
@@ -178,7 +190,8 @@ check('топ-10 не больше 10', (history.json.summary?.topStudents || []
 // отметка, правка, удаление и восстановление
 // Уникальное имя на каждый запуск: база локальная и накапливается между прогонами
 const uniq = Math.random().toString(36).slice(2, 8).replace(/\d/g, 'а');
-const mark = await post('/api/checkins', { name: `Правкин${uniq} Анна`, class: '5В' });
+const clsShift = await classInShift(BASE, '5В');
+const mark = await post('/api/checkins', { name: `Правкин${uniq} Анна`, class: clsShift });
 const adminCheckinId = mark.json?.checkin?.id;
 check('отметка создана для проверки правок', Boolean(adminCheckinId));
 
@@ -206,7 +219,7 @@ check('директор меняет время отметки', patched.json?.o
 const studentEdit = await req(`/api/admin/students/${mark.json.student.id}`, {
   method: 'PATCH',
   headers: editHeader,
-  body: JSON.stringify({ class: '6Б' }),
+  body: JSON.stringify({ class: clsShift }),
 });
 check('директор меняет класс ученика', studentEdit.json?.ok === true);
 
@@ -235,7 +248,7 @@ const withoutAuth = await req(`/api/admin/checkins/${adminCheckinId}`, { method:
 check('удаление без входа запрещено', withoutAuth.status === 401);
 
 // Отмена отметки на экране отметки (мобильный путь) тоже требует PIN 2525
-const mark2 = await post('/api/checkins', { name: `Пин${uniq} Проверка`, class: '5В' });
+const mark2 = await post('/api/checkins', { name: `Пин${uniq} Проверка`, class: clsShift });
 const voidNoPin = await req(`/api/checkins/${mark2.json.checkin.id}`, { method: 'DELETE' });
 check('отмена отметки без PIN просит PIN', voidNoPin.status === 401 && voidNoPin.json?.code === 'PIN_REQUIRED');
 const voidWrong = await req(`/api/checkins/${mark2.json.checkin.id}`, { method: 'DELETE', headers: { 'x-admin-pin': '0000' } });
@@ -247,6 +260,22 @@ const logout = await req('/api/auth/logout', { method: 'POST', headers: authHead
 check('выход выполнен', logout.json?.ok === true);
 const afterLogout = await req('/api/admin/history', { headers: authHeader });
 check('после выхода токен не действует', afterLogout.status === 401);
+
+// 13. Смены: классы и переключение
+const cfgShift = await req('/api/config');
+check('конфиг сообщает смену', cfgShift.json?.shift === 1 || cfgShift.json?.shift === 2, String(cfgShift.json?.shift));
+const shiftClasses = cfgShift.json?.shiftClasses || [];
+check('список классов активной смены не пуст', shiftClasses.length >= 19, String(shiftClasses.length));
+check('в смене нет классов из другой', cfgShift.json?.shift === 2 ? !shiftClasses.includes('8А') : !shiftClasses.includes('6Д'));
+const parallels = (cfgShift.json?.shiftParallels || []).map((p) => p.num);
+check('параллели смены верные', cfgShift.json?.shift === 2 ? parallels.join(',') === '2,3,5,6,7' : parallels.join(',') === '1,4,8,9,10,11', parallels.join(','));
+
+const foreignClass = cfgShift.json?.shift === 2 ? '8А' : '6Д';
+const wrongShift = await post('/api/checkins', { name: `Смена${uniq} Тест`, class: foreignClass });
+check('класс другой смены отклоняется', wrongShift.status === 422 && wrongShift.json?.code === 'WRONG_SHIFT', JSON.stringify(wrongShift.json).slice(0, 120));
+
+const fakeClass2 = await post('/api/checkins', { name: `Фейк${uniq} Тест`, class: '12А' });
+check('класс 12А отклоняется', fakeClass2.status === 422);
 
 console.log(failed ? `\n❌ Провалено проверок: ${failed}` : '\n✅ Все интеграционные проверки пройдены');
 process.exit(failed ? 1 : 0);

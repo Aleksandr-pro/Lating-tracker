@@ -886,3 +886,21 @@ body.edits-disabled .tl-del { display: none !important; }
 @media (min-width: 900px) {
   .pin-key { height: 62px; }
 }
+
+/* ---------- Смена: классы текущей смены ---------- */
+.shift-line {
+  display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+  margin: 10px 0 6px;
+}
+.shift-badge {
+  display: inline-flex; align-items: center;
+  padding: 3px 10px; border-radius: 999px;
+  font-size: 12px; font-weight: 700; letter-spacing: .2px;
+  background: var(--primary-soft); color: var(--primary);
+}
+.shift-badge.shift-2 { background: #fef3c7; color: #92400e; }
+@media (prefers-color-scheme: dark) {
+  .shift-badge.shift-2 { background: #422006; color: #fcd34d; }
+}
+.shift-note { font-size: 12px; color: var(--muted); }
+.hint.error { color: var(--danger); }

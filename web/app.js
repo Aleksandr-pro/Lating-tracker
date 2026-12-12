@@ -322,6 +322,7 @@
       if (!cached) console.warn('Конфигурация недоступна', err);
     }
     renderHeader();
+    renderClassChips();
     applyEditsPolicy();
   }
 
@@ -1092,6 +1093,7 @@
     $('#class-input').addEventListener('input', () => {
       clearClassInvalid();
       syncClassChips();
+      validateShiftClass();
       updateSubmitState();
     });
     $('#class-input').addEventListener('keydown', (e) => {
@@ -1319,24 +1321,96 @@
    * Список классов школы: 1–10 — А, Б, В, Г; 11 — только А, Б, В.
    * Сгруппирован по параллелям, чтобы на телефоне и планшете было удобно выбирать.
    */
-  const CLASS_PARALLELS = Array.from({ length: 11 }, (_, i) => i + 1);
-  const CLASS_LETTERS = ['А', 'Б', 'В', 'Г'];
+  // Смены: первая — до 12:00, вторая — после. Список классов приходит с сервера
+  const SHIFT_FALLBACK = {
+    1: [
+      ['1', ['А', 'Б', 'В', 'Г']],
+      ['4', ['А', 'Б', 'В', 'Г']],
+      ['8', ['А', 'Б', 'В', 'Г']],
+      ['9', ['А', 'Б', 'В', 'Г']],
+      ['10', ['А', 'Б', 'В']],
+      ['11', ['А', 'Б', 'В']],
+    ],
+    2: [
+      ['2', ['А', 'Б', 'В']],
+      ['3', ['А', 'Б', 'В']],
+      ['5', ['А', 'Б', 'В', 'Г']],
+      ['6', ['А', 'Б', 'В', 'Г', 'Д']],
+      ['7', ['А', 'Б', 'В', 'Г']],
+    ],
+  };
 
-  function classesForParallel(n) {
-    return CLASS_LETTERS.filter((letter) => !(n === 11 && letter === 'Г')).map((letter) => `${n}${letter}`);
+  let renderedShift = 0;
+
+  function currentShift() {
+    return state.config && state.config.shift ? Number(state.config.shift) : null;
+  }
+
+  /** Классы активной смены, сгруппированные по параллелям. */
+  function shiftParallels() {
+    const fromServer = state.config && state.config.shiftParallels;
+    if (Array.isArray(fromServer) && fromServer.length) return fromServer;
+    return SHIFT_FALLBACK[currentShift() === 2 ? 2 : 1].map(([num, letters]) => ({
+      num: Number(num),
+      classes: letters.map((l) => `${num}${l}`),
+    }));
   }
 
   function renderClassChips() {
     const box = $('#class-chips');
+    const rows = shiftParallels();
     box.innerHTML =
       '<span class="chips-label">Быстрый выбор класса:</span>' +
-      CLASS_PARALLELS.map(
-        (n) =>
-          `<div class="chip-row"><span class="chip-row-num">${n}</span>${classesForParallel(n)
-            .map((c) => `<button type="button" class="chip" data-cls="${c}">${c}</button>`)
-            .join('')}</div>`,
-      ).join('');
+      rows
+        .map(
+          (row) =>
+            `<div class="chip-row"><span class="chip-row-num">${row.num}</span>${row.classes
+              .map((c) => `<button type="button" class="chip" data-cls="${c}">${c}</button>`)
+              .join('')}</div>`,
+        )
+        .join('');
+    renderShiftLine();
     syncClassChips();
+  }
+
+  /** Плашка «1 смена / 2 смена» с пояснением. */
+  function renderShiftLine() {
+    const shift = currentShift();
+    const line = $('#shift-line');
+    if (!line) return;
+    if (!shift) {
+      line.hidden = true;
+      return;
+    }
+    line.hidden = false;
+    const badge = $('#shift-badge');
+    badge.textContent = shift === 1 ? '1 смена' : '2 смена';
+    badge.className = 'shift-badge shift-' + shift;
+    $('#shift-note').textContent =
+      shift === 1
+        ? 'до 12:00 — классы первой смены, затем вторая'
+        : 'после 12:00 — классы второй смены';
+    renderedShift = shift;
+  }
+
+  /** Класс входит в активную смену? */
+  function classInShift(cls) {
+    const value = String(cls || '').toUpperCase().replace(/\s|[-_.]/g, '');
+    return shiftParallels().some((row) => row.classes.includes(value));
+  }
+
+  /** Проверка смены при вводе класса: подсвечиваем поле и подсказываем. */
+  function validateShiftClass() {
+    const value = ($('#class-input').value || '').toUpperCase().replace(/\s|[-_.]/g, '');
+    if (!value) return true;
+    const ok = classInShift(value);
+    $('#class-input').classList.toggle('is-invalid', !ok);
+    const hint = $('#class-hint');
+    if (hint) {
+      hint.hidden = ok;
+      if (!ok) hint.textContent = currentShift() === 2 ? 'Сейчас вторая смена — этот класс из первой' : 'Сейчас первая смена — этот класс из второй';
+    }
+    return ok;
   }
 
   /** Подсветка чипа, совпадающего с введённым классом. */

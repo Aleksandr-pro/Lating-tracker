@@ -52,23 +52,28 @@ $$('.side-link').find((l) => l.dataset.view === 'all').click();
 await wait(2000);
 check('история содержит записи', $$('#rows-table tbody tr').length > 0, String($$('#rows-table tbody tr').length));
 check('буквы скрыты без параллели', $('#letter-block').hidden === true);
-const gradeBtn = $$('#grade-chips .chip').find((c) => c.dataset.grade === '9');
+// параллели соответствуют активной смене
+const cfgShift = await (await fetch(BASE + '/api/config')).json();
+const expectedParallels = cfgShift.shift === 2 ? ['2', '3', '5', '6', '7'] : ['1', '4', '8', '9', '10', '11'];
+const shownParallels = $$('#grade-chips .chip').map((c) => c.dataset.grade).filter(Boolean);
+check('параллели активной смены', shownParallels.join(',') === expectedParallels.join(','), shownParallels.join(','));
+
+const gradeBtn = $$('#grade-chips .chip').find((c) => c.dataset.grade === (cfgShift.shift === 2 ? '6' : '9'));
 gradeBtn.click();
 await wait(900);
 check('буквы появились после выбора параллели', $('#letter-block').hidden === false);
 const letters = $$('#letter-chips .chip').map((c) => c.dataset.letter).filter(Boolean);
-check('буквы для 9 класса: А Б В Г', letters.join('') === 'АБВГ', letters.join(''));
-check('данные отфильтрованы по 9', $$('#rows-table tbody tr').every((tr) => tr.children[2].textContent.trim().startsWith('9')));
+check('буквы параллели верные', cfgShift.shift === 2 ? letters.join('') === 'АБВГД' : letters.join('') === 'АБВГ', letters.join(''));
+const gNum = cfgShift.shift === 2 ? '6' : '9';
+check(`данные отфильтрованы по ${gNum}`, $$('#rows-table tbody tr').every((tr) => tr.children[2].textContent.trim().startsWith(gNum)));
 $$('#letter-chips .chip').find((c) => c.dataset.letter === 'А').click();
 await wait(900);
-check('фильтр по 9А работает', $$('#rows-table tbody tr').every((tr) => tr.children[2].textContent.trim() === '9А'));
+const letterFirst = letters[0];
+check(`фильтр по ${gNum}${letterFirst} работает`, $$('#rows-table tbody tr').every((tr) => tr.children[2].textContent.trim() === `${gNum}${letterFirst}`));
 
-// 11 класс: нет Г
-const g11 = $$('#grade-chips .chip').find((c) => c.dataset.grade === '11');
-g11.click();
-await wait(900);
-const l11 = $$('#letter-chips .chip').map((c) => c.dataset.letter).filter(Boolean);
-check('11 класс без буквы Г', !l11.includes('Г') && l11.length === 3, l11.join(''));
+// буквы берутся из реальных классов параллели (у 6-й — пять букв)
+$$('#grade-chips .chip').find((c) => c.dataset.grade === '')?.click();
+await wait(800);
 
 // сброс
 $('#reset-filters').click();
@@ -81,7 +86,7 @@ if (!$('#rows-table tbody [data-edit]')) {
   await fetch(BASE + '/api/checkins', {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ name: 'Правкин ' + suffix, class: '9А' }),
+    body: JSON.stringify({ name: 'Правкин ' + suffix, class: (cfgShift.shiftClasses || ['1А']).slice(-1)[0] }),
   });
   $('#refresh-btn').click();
   await wait(2500);

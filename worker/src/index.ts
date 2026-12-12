@@ -8,7 +8,11 @@ import {
   buildSummary,
   formatDateLongRu,
   formatDateRu,
+  classesForShift,
+  groupByParallel,
   isValidClass,
+  shiftByHour,
+  shiftOfClass,
   localParts,
   monthBounds,
   nameKey,
@@ -210,6 +214,8 @@ async function handleConfig(env: Env): Promise<Response> {
   const settings = await getSettings(env.db);
   const now = new Date();
   const local = localParts(now, tz(env));
+  // Смена переключается сама: до 12:00 — первая, после — вторая
+  const shift = shiftByHour(Number(local.time.slice(0, 2)));
   return json({
     ok: true,
     schoolName: settings?.school_name || env.SCHOOL_NAME || 'Школа',
@@ -217,6 +223,9 @@ async function handleConfig(env: Env): Promise<Response> {
     today: local.date,
     serverTime: now.toISOString(),
     localTime: local.time,
+    shift,
+    shiftClasses: classesForShift(shift),
+    shiftParallels: groupByParallel(classesForShift(shift)),
     lessonStart: settings?.lesson_start ?? null,
     lateAfterMin: settings?.late_after_min ?? null,
     // PIN требуется для правок; сам код в приложение не передаётся
@@ -420,6 +429,21 @@ async function handleCheckin(env: Env, request: Request): Promise<Response> {
     const cls = normalizeClass(body.class || '');
     if (!isValidClass(cls)) {
       return json({ ok: false, code: 'CLASS_REQUIRED', error: 'Новый ученик — укажите класс' }, 422);
+    }
+    // Отмечаться можно только за классы текущей смены
+    const nowShift = shiftByHour(Number(local.time.slice(0, 2)));
+    if (shiftOfClass(cls) !== nowShift) {
+      return json(
+        {
+          ok: false,
+          code: 'WRONG_SHIFT',
+          error:
+            nowShift === 1
+              ? `Сейчас первая смена — класс ${cls} из второй смены. Отметьте класс первой смены.`
+              : `Сейчас вторая смена — класс ${cls} из первой смены. Отметьте класс второй смены.`,
+        },
+        422,
+      );
     }
     const created = nowIso();
     const ins = await env.db.prepare(
@@ -823,6 +847,7 @@ async function handleAdminHistory(env: Env, request: Request, url: URL): Promise
     .filter((r) => (q ? nameKey(r.name).includes(q) : true))
     .slice(0, 100);
 
+  // Какие классы вообще есть в базе — чтобы фильтр показывал реальные буквы
   const classes = await env.db
     .prepare(
       `SELECT s.class AS class, COUNT(*) AS count
@@ -832,6 +857,10 @@ async function handleAdminHistory(env: Env, request: Request, url: URL): Promise
     )
     .bind(from, to)
     .all<{ class: string; count: number }>();
+
+  const knownClasses = await env.db
+    .prepare('SELECT DISTINCT class FROM students WHERE class IS NOT NULL AND class <> ""')
+    .all<{ class: string }>();
 
   const audit = await env.db
     .prepare('SELECT id, account_name AS accountName, action, target, details, created_at AS createdAt FROM audit_log ORDER BY id DESC LIMIT 100')
@@ -843,6 +872,7 @@ async function handleAdminHistory(env: Env, request: Request, url: URL): Promise
     from,
     to,
     label,
+    shift: shiftByHour(Number(new Date().toLocaleTimeString('en-GB', { timeZone: tzName, hour: '2-digit', hour12: false }).slice(0, 2))),
     class: classFilter ?? null,
     grade: grade ? Number(grade) : null,
     letter: letter ? letter.toUpperCase() : null,
@@ -851,6 +881,7 @@ async function handleAdminHistory(env: Env, request: Request, url: URL): Promise
     deleted: toResponseRows(deleted),
     summary,
     classesWithData: (classes.results ?? []).map((c) => c.class),
+    knownClasses: (knownClasses.results ?? []).map((c) => c.class),
     audit: audit.results ?? [],
   });
 }
