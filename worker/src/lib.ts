@@ -268,8 +268,8 @@ export function wordSimilarity(a: string, b: string): number {
     return 0.72;
   // Набрано начало слова (префикс). Начало совпало — это вероятный ученик,
   // но чем больше недопечатано, тем ниже уверенность.
-  if (x.length >= 2 && y.startsWith(x)) return 0.88 + 0.12 * (x.length / y.length);
-  if (y.length >= 2 && x.startsWith(y)) return 0.88 + 0.12 * (y.length / x.length);
+  if (x.length >= 2 && y.startsWith(x)) return 0.92 + 0.08 * (x.length / y.length);
+  if (y.length >= 2 && x.startsWith(y)) return 0.92 + 0.08 * (y.length / x.length);
   const max = Math.max(x.length, y.length);
   const dist = osaDistance(x, y);
   const sim = 1 - dist / max;

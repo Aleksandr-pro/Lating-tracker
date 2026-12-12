@@ -36,7 +36,6 @@
     config: null,
     view: 'mark',
     query: '',
-    suggestions: [],
     knownStudents: [], // словарь учеников для мгновенных подсказок («Т9»)
     autoPick: null, // ученик, распознанный по первым буквам
     selected: null, // { name, class }
@@ -428,8 +427,8 @@
     if (x === y) return 1;
     if (y.length - x.length === 1 && (y.endsWith('а') || y.endsWith('я')) && y.slice(0, -1) === x) return 0.72;
     if (x.length - y.length === 1 && (x.endsWith('а') || x.endsWith('я')) && x.slice(0, -1) === y) return 0.72;
-    if (x.length >= 2 && y.startsWith(x)) return 0.55 + 0.45 * (x.length / y.length);
-    if (y.length >= 2 && x.startsWith(y)) return 0.55 + 0.45 * (y.length / x.length);
+    if (x.length >= 2 && y.startsWith(x)) return 0.92 + 0.08 * (x.length / y.length);
+    if (y.length >= 2 && x.startsWith(y)) return 0.92 + 0.08 * (y.length / x.length);
     const sim = 1 - osaDistance(x, y) / Math.max(x.length, y.length);
     return sim > 0 ? sim : 0;
   }
@@ -485,26 +484,82 @@
     const words = nameWords(candidate);
     if (!t || !words.length || t.length < 3) return 0;
     let best = 0;
-    for (const seq of [words, [...words].reverse()]) {
-      for (let start = 0; start < seq.length; start++) {
-        let pos = 0;
-        for (let wi = start; wi < seq.length && pos < t.length; wi++) {
-          const w = seq[wi];
-          let k = 0;
-          while (k < w.length && pos + k < t.length && w[k] === t[pos + k]) k++;
-          if (k === 0) break;
-          pos += k;
-          if (k < w.length) break;
+    const seqs = [words, [...words].reverse()];
+    const starts = [0, 1];
+    for (const seq of seqs) {
+      for (const start of starts) {
+        for (const skip of [false, true]) {
+          let pos = 0;
+          let skipped = !skip;
+          for (let wi = start; wi < seq.length && pos < t.length; wi++) {
+            const w = seq[wi];
+            let k = 0;
+            while (k < w.length && pos + k < t.length && w[k] === t[pos + k]) k++;
+            if (k === 0) {
+              // Разрешаем пропустить одно слово ФИО (ввели только имя) — но со штрафом
+              if (!skipped) {
+                skipped = true;
+                continue;
+              }
+              break;
+            }
+            pos += k;
+            if (k < w.length) break; // слово не дописано — конец сравнения
+          }
+          const value = skipped ? pos * 0.92 : pos;
+          if (value > best) best = value;
         }
-        if (pos > best) best = pos;
       }
     }
     return best / t.length;
   }
 
+  /**
+   * Неполное касание без пробела: ввод совпал с концом одного слова ФИО
+   * и началом следующего. «петрови» → «Петров Иван» = 0.83 (в пределах двух-трёх букв).
+   */
+  function contiguousScore(query, candidate) {
+    const t = String(query || '').toLowerCase().replace(/ё/g, 'е').replace(/[^a-zа-я]/g, '');
+    const words = nameWords(candidate);
+    if (!t || t.length < 4 || words.length < 2) return 0;
+    let best = 0;
+    for (const seq of [words, [...words].reverse()]) {
+      for (let i = 0; i + 1 < seq.length; i++) {
+        const a = seq[i];
+        const b = seq[i + 1];
+        // Начало ввода — начало слова ФИО, конец ввода — начало следующего слова
+        for (let len = 2; len <= a.length; len++) {
+          const head = a.slice(0, len);
+          if (!t.startsWith(head)) break;
+          const tail = t.slice(len);
+          if (tail.length < 2) continue;
+          if (!b.startsWith(tail)) continue;
+          const value = 0.92 * ((len + tail.length) / t.length);
+          if (value > best) best = value;
+        }
+      }
+    }
+    return best;
+  }
+
   /** Единая оценка: слова, слитный ввод и покрытие без пробела — берём лучшее. */
   function unifiedScore(query, candidate) {
-    return Math.max(nameScore(query, candidate), compactScore(query, candidate), segmentedScore(query, candidate));
+    return Math.max(
+      nameScore(query, candidate),
+      compactScore(query, candidate),
+      segmentedScore(query, candidate),
+      // касание пары слов без пробела: «петровив», «ивпетров» — неполное покрытие
+      contiguousScore(query, candidate),
+    );
+  }
+
+  /** Сколько первых букв совпадает. */
+  function commonPrefix(a, b) {
+    const x = String(a || '').toLowerCase().replace(/ё/g, 'е');
+    const y = String(b || '').toLowerCase().replace(/ё/g, 'е');
+    let i = 0;
+    while (i < x.length && i < y.length && x[i] === y[i]) i++;
+    return i;
   }
 
   /** ФИО совпадает точно (регистр, ё и порядок слов не важны). */
@@ -513,98 +568,58 @@
     return norm(a) !== '' && norm(a) === norm(b);
   }
 
-  /** Ученик похож на ввод, но написан иначе — показываем «исправлена опечатка». */
-  function fuzzyNote(name) {
-    const typed = ($('#name-input').value || '').trim();
-    if (typed.length < 3) return false;
-    return nameScore(typed, name) < 0.999;
-  }
-
-  /** Мгновенная локальная подсказка из уже известных учеников (без ожидания сервера). */
-  function localSuggestions(q) {
-    const pool = state.knownStudents || [];
-    if (!pool.length) return [];
-    const qw = nameWords(q);
-    if (!qw.length) return [];
-    const typed = qw[qw.length - 1];
-    // Сначала — чьё-то слово ФИО начинается с набранного (самое частое и мгновенное)
-    const prefixed = pool.filter((s) => nameWords(s.name).some((w) => w.startsWith(typed)));
-    const rest = prefixed.length >= 6 ? [] : pool.filter((s) => !prefixed.includes(s));
-    const pool2 = [...prefixed, ...rest];
-    return pool2
-      .map((s) => ({ s, sc: unifiedScore(q, s.name) }))
-      .filter((r) => r.sc >= 0.62)
-      .sort((a, b) => b.sc - a.sc)
-      .slice(0, 6)
-      .map((r) => r.s);
-  }
-
   /**
-   * Раннее распознавание: ввод уже однозначно указывает на одного ученика.
-   * «оси» → Осипов Александр, если других «Оси…» нет.
+   * ЕДИНЫЙ определитель ученика: одна карточка, один результат, сразу при наборе.
+   * Порядок не важен — «петров ив», «ив петров», «петровив» ведут к одному ученику.
+   * Сравнение по трём осям (слова / слитно / по кусочкам) — берём лучшее.
    */
-  function earlyPick(q) {
-    const pool = state.knownStudents || [];
-    const qw = nameWords(q);
-    if (!pool.length || !qw.length) return null;
-    const typed = qw[qw.length - 1];
-    if (typed.length < 2) return null;
-    // Кандидаты: набранное слово — начало слова в ФИО («оси» → Осипов).
-    // Сравниваем только их, а не всю школу — мгновенно даже на 1000 учеников.
-    let candidates = pool.filter((s) => nameWords(s.name).some((w) => w.startsWith(typed)));
-    if (!candidates.length) {
-      // Слитный ввод без пробела: «петровв», «осиповал» — ищем покрытие ФИО посимвольно
-      const flat = String(q).toLowerCase().replace(/ё/g, 'е').replace(/[^a-zа-я]/g, '');
-      if (flat.length >= 4) candidates = pool.filter((s) => segmentedScore(flat, s.name) >= 0.9);
+  /**
+   * Похоже ли набранное на этого ученика: ввод — начало его слова (фамилии или имени),
+   * либо слитно «ивпетров» = «Ив…» + «Петров», либо «петровив» = «Петров» + «Ив…».
+   */
+  function isCandidateName(flat, firstPart, words) {
+    if (words.some((w) => w.startsWith(firstPart) || w.startsWith(flat))) return true;
+    if (words.some((w) => commonPrefix(w, flat) >= 3)) return true;
+    for (const seq of [words, [...words].reverse()]) {
+      for (let i = 0; i + 1 < seq.length; i++) {
+        const a = seq[i];
+        const b = seq[i + 1];
+        for (let len = 2; len <= Math.min(a.length, flat.length - 1); len++) {
+          if (!flat.startsWith(a.slice(0, len))) continue;
+          const tail = flat.slice(len);
+          if (tail.length >= 2 && b.startsWith(tail)) return true;
+        }
+      }
     }
-    if (!candidates.length) return null;
-    const scored = candidates
-      .map((s) => ({ s, sc: unifiedScore(q, s.name) }))
-      .sort((a, b) => b.sc - a.sc);
-    const first = scored[0];
-    if (!first) return null;
-
-    // Правило «недопечатанного слова»: если набрано только начало фамилии,
-    // а вариантов несколько (Петров Иван / Петров Виктор) — ждём имя или несколько букв.
-    const covered = segmentedScore(q, first.s.name) >= 0.999;
-    const lastWordFull = nameWords(first.s.name).some((w) => w === typed);
-    const others = scored.slice(1).filter((r) => r.sc >= first.sc - 0.12);
-    if (covered && !lastWordFull && others.length) return null;
-
-    // Уверенно, если кандидат один или он явно лучше остальных
-    if (scored.length === 1) return first.s;
-    const second = scored[1];
-    if (second && second.sc - first.sc >= 0.08) return first.s;
-    if (covered && lastWordFull && (!second || second.sc - first.sc >= 0.02)) return first.s;
-    return null;
+    return false;
   }
 
-  /** То же раннее распознавание, но по списку из ответа сервера. */
-  function earlyPickFrom(items, q) {
-    if (!items || !items.length) return null;
-    const qw = nameWords(q);
-    if (!qw.length) return null;
-    const typed = qw[qw.length - 1];
-    if (typed.length < 2) return null;
-    const candidates = items.filter((s) => nameWords(s.name).some((w) => w.startsWith(typed)));
-    if (!candidates.length) return null;
-    const scored = candidates
-      .map((s) => ({ s, sc: unifiedScore(q, s.name) }))
-      .sort((a, b) => b.sc - a.sc);
-    const first = scored[0];
-    if (!first) return null;
-    const covered = segmentedScore(q, first.s.name) >= 0.999;
-    const lastWordFull = nameWords(first.s.name).some((w) => w === typed);
-    const others = scored.slice(1).filter((r) => r.sc >= first.sc - 0.12);
-    if (covered && !lastWordFull && others.length) return null;
-    if (scored.length === 1) return first.s;
-    const second = scored[1];
-    if (second && second.sc - first.sc >= 0.08) return first.s;
-    if (covered && lastWordFull && (!second || second.sc - first.sc >= 0.02)) return first.s;
-    return null;
+  function matchStudent(q) {
+    const pool = state.knownStudents || [];
+    const typed = String(q || '').trim();
+    const flat = typed.toLowerCase().replace(/ё/g, 'е').replace(/[^a-zа-я]/g, '');
+    if (!pool.length || flat.length < 2) return null;
+    const parts = nameWords(typed);
+    if (!parts.length) return null;
+    let best = null;
+    for (const s of pool) {
+      const words = nameWords(s.name);
+      // Кандидат: набранное (первое) слово — начало слова ФИО, либо первые три буквы
+      // совпадают со словом ФИО (слитный ввод «ивпетров», «петровив»).
+      if (!isCandidateName(flat, parts[0], words)) continue;
+      const sc = unifiedScore(typed, s.name);
+      // Чем больше слов ФИО покрыто, тем выше
+      if (!best || sc > best.sc) best = { s, sc };
+    }
+    if (!best) return null;
+    // Порог уверенности: одна-две буквы ещё не повод утверждать
+    const startsHigh = best.sc >= 0.9;
+    const wordPrefix = best.sc >= 0.8 && parts[0].length >= 4;
+    if (!startsHigh && !wordPrefix) return null;
+    return best.s;
   }
 
-  /** Карточка «похоже, это он» — заполняется сама по первым буквам. */
+  /** Одна карточка-ответ: «это он» + кнопка «Отметить». */
   function renderAutoPick() {
     const box = $('#auto-pick');
     if (!box) return;
@@ -614,13 +629,16 @@
       box.innerHTML = '';
       return;
     }
+    const typed = String($('#name-input').value || '').trim();
+    const exact = nameEquals(pick.name, typed);
+    const guessed = !exact;
     box.hidden = false;
     box.innerHTML = `
       <div class="auto-pick-main">
         <div class="avatar">${esc(initials(pick.name))}</div>
         <div class="auto-pick-text">
           <div class="auto-pick-name">${esc(pick.name)}</div>
-          <div class="auto-pick-meta">${esc(pick.class)} класс · распознано по первым буквам</div>
+          <div class="auto-pick-meta">${esc(pick.class)} класс · ${pick.seenToday ? 'уже отмечен сегодня' : guessed ? 'распознан с первых букв' : 'это он'}</div>
         </div>
       </div>
       <button class="btn btn-primary auto-pick-btn" id="auto-pick-go">Отметить</button>`;
@@ -633,6 +651,20 @@
       });
     }
   }
+
+  // Диагностика для тестов: посмотреть, как система оценила ввод
+  try {
+    window.__lating = {
+      matchStudent,
+      unifiedScore,
+      segmentedScore,
+      nameWords,
+      contiguousScore,
+      nameScore,
+      compactScore,
+      known: () => state.knownStudents,
+    };
+  } catch {}
 
   async function searchStudents(q) {
     if (!q || q.trim().length < 1) return [];
@@ -820,7 +852,7 @@
         <td class="nm">
           <div class="name-cell"><div class="avatar">${esc(initials(r.name))}</div>
             <div><div>${esc(r.name)}</div>${
-              multiDay ? `<div class="suggestion-class">${fmtDateShort(r.date)}, ${fmtWeekday(r.date)}</div>` : ''
+              multiDay ? `<div class="row-sub">${fmtDateShort(r.date)}, ${fmtWeekday(r.date)}</div>` : ''
             }</div>
           </div>
         </td>
@@ -917,28 +949,6 @@
       .join('');
   }
 
-  function renderSuggestions() {
-    const box = $('#suggestions');
-    if (!state.suggestions.length || state.selected) {
-      box.hidden = true;
-      return;
-    }
-    box.hidden = false;
-    box.innerHTML = state.suggestions
-      .map(
-        (s) => `
-      <button class="suggestion" data-id="${s.id}" data-name="${esc(s.name)}" data-class="${esc(s.class)}">
-        <div class="avatar">${esc(initials(s.name))}</div>
-        <div class="suggestion-main">
-          <div class="suggestion-name">${esc(s.name)}</div>
-          <div class="suggestion-class">${esc(s.class)} класс${fuzzyNote(s.name) ? ' · <span class="suggestion-fix">исправлена опечатка</span>' : ''}</div>
-        </div>
-        ${s.seenToday ? '<span class="tag-done">Отмечен</span>' : ''}
-      </button>`,
-      )
-      .join('');
-  }
-
   /** Подсказка под формой: класс обязателен только для нового ученика. */
   function setClassHint(isNewStudent) {
     $('#name-hint').textContent = isNewStudent
@@ -960,9 +970,6 @@
     state.selected = { name, class: cls || '' };
     state.autoPick = null;
     renderAutoPick();
-    state.suggestions = [];
-    renderSuggestions();
-    $('#suggestions').hidden = true;
     $('#name-input').value = name;
     clearClassInvalid();
     setClassHint(false);
@@ -983,10 +990,8 @@
     state.selected = null;
     state.autoPick = null;
     renderAutoPick();
-    state.suggestions = [];
     $('#name-input').value = '';
     $('#class-input').value = '';
-    $('#suggestions').hidden = true;
     $('#selected-chip').hidden = true;
     setClassHint(false);
     clearClassInvalid();
@@ -1291,64 +1296,32 @@
     nameInput.addEventListener('input', () => {
       const q = nameInput.value;
       $('#clear-name').hidden = !q;
-      state.suggestions = [];
-      renderSuggestions();
       if (state.selected) {
         state.selected = null;
         $('#selected-chip').hidden = true;
       }
       clearClassInvalid();
       clearTimeout(searchTimer);
-      state.autoPick = null;
+      // ОДИН результат, сразу, из словаря на телефоне — без задержек и без сети
+      state.autoPick = q.trim() ? matchStudent(q) : null;
       renderAutoPick();
-      if (q.trim().length < 1) {
-        state.autoPick = null;
-        renderAutoPick();
-        updateSubmitState();
-        return;
-      }
-      // Мгновенно показываем то, что уже знаем (в том числе с опечатками),
-      // сеть уточняет список через мгновение.
-      const quick = localSuggestions(q);
-      if (quick.length) {
-        state.suggestions = quick;
-        renderSuggestions();
-        // Похожие ФИО ещё не значит «свой»: просьбу указать класс оставляем,
-        // пока ввод не совпал с известным учеником точно.
-        setClassHint(!quick.some((s) => nameEquals(s.name, q)));
-      }
-      // Ещё не дописал, но уже понятно, кто это — показываем карточку сразу
-      state.autoPick = earlyPick(q);
-      renderAutoPick();
-      searchTimer = setTimeout(async () => {
-        // С одной буквы работаем локально: словарь уже на телефоне
-        if (q.trim().length < 2) {
-          updateSubmitState();
-          return;
-        }
-        const items = await searchStudents(q);
-        if (nameInput.value !== q) return;
-        state.suggestions = items;
-        renderSuggestions();
-        if (!state.autoPick && !state.selected) {
-          // Словарь ещё не загрузился (или офлайн) — берём однозначный ответ сервера
-          const local = earlyPickFrom(items, q);
-          if (local) {
-            state.autoPick = local;
+      const matched = Boolean(state.autoPick);
+      setClassHint(!matched);
+      $('#class-input').classList.toggle('is-recommended', !matched && nameWords(q).length >= 2);
+      // Сеть — только как подстраховка, если словарь ещё не докачался
+      if (!matched && q.trim().length >= 3 && !(state.knownStudents || []).length) {
+        searchTimer = setTimeout(async () => {
+          const items = await searchStudents(q);
+          if (nameInput.value !== q || state.selected) return;
+          if (items.length) {
+            const pick = matchStudent(q) || items[0];
+            state.autoPick = pick;
             renderAutoPick();
+            setClassHint(false);
           }
-        }
-        // Если точного совпадения нет и ввод похож на новое ФИО — подсказываем про класс
-        const exact = items.some((s) => nameEquals(s.name, q));
-        if (!exact && !state.autoPick && q.trim().split(/\s+/).length >= 2) {
-          setClassHint(true);
-          $('#class-input').classList.add('is-recommended');
-        } else {
-          setClassHint(false);
-          $('#class-input').classList.remove('is-recommended');
-        }
-        updateSubmitState();
-      }, 90);
+          updateSubmitState();
+        }, 120);
+      }
       updateSubmitState();
     });
 
@@ -1361,11 +1334,6 @@
           submitCheckin();
           return;
         }
-        if (state.suggestions.length) {
-          const first = state.suggestions[0];
-          selectStudent(first.name, first.class);
-          return;
-        }
         submitCheckin();
       }
     });
@@ -1373,12 +1341,6 @@
     $('#clear-name').addEventListener('click', () => {
       resetForm();
       updateSubmitState();
-    });
-
-    $('#suggestions').addEventListener('click', (e) => {
-      const btn = e.target.closest('.suggestion');
-      if (!btn) return;
-      selectStudent(btn.dataset.name, btn.dataset.class);
     });
 
     $('#selected-chip').addEventListener('click', (e) => {
