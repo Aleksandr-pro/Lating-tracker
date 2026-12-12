@@ -101,9 +101,80 @@ export function normalizeClass(input: string): string {
   return `${m[1] ?? ''}${m[2] ?? ''}`;
 }
 
+// ---------------------------------------------------------------------------
+// Смены и классы школы
+// ---------------------------------------------------------------------------
+
+/**
+ * Классы по сменам:
+ *  1 смена — 1а–г, 4а–г, 8а–г, 9а–г, 10а–в, 11а–в
+ *  2 смена — 2а–в, 3а–в, 5а–г, 6а–д, 7а–г
+ * Первая смена длится до 12:00, после 12:00 показываются классы второй смены.
+ */
+export const SHIFT_ONE_CLASSES = [
+  '1А', '1Б', '1В', '1Г',
+  '4А', '4Б', '4В', '4Г',
+  '8А', '8Б', '8В', '8Г',
+  '9А', '9Б', '9В', '9Г',
+  '10А', '10Б', '10В',
+  '11А', '11Б', '11В',
+];
+
+export const SHIFT_TWO_CLASSES = [
+  '2А', '2Б', '2В',
+  '3А', '3Б', '3В',
+  '5А', '5Б', '5В', '5Г',
+  '6А', '6Б', '6В', '6Г', '6Д',
+  '7А', '7Б', '7В', '7Г',
+];
+
+/** Час, когда первая смена сменяется второй. */
+export const SHIFT_SWITCH_HOUR = 12;
+
+export type ShiftNumber = 1 | 2;
+
+export const ALL_CLASSES = [...new Set([...SHIFT_ONE_CLASSES, ...SHIFT_TWO_CLASSES])];
+
+export function shiftOfClass(input: string): ShiftNumber | 0 {
+  const cls = normalizeClass(input);
+  if (SHIFT_ONE_CLASSES.includes(cls)) return 1;
+  if (SHIFT_TWO_CLASSES.includes(cls)) return 2;
+  return 0;
+}
+
+export function classesForShift(shift: ShiftNumber): string[] {
+  return shift === 1 ? [...SHIFT_ONE_CLASSES] : [...SHIFT_TWO_CLASSES];
+}
+
+/** Смена по местному времени: до 12:00 — первая. */
+export function shiftByHour(hour: number): ShiftNumber {
+  return Number(hour) < SHIFT_SWITCH_HOUR ? 1 : 2;
+}
+
+/** Группировка классов по параллелям: [{ num: 1, classes: ['1А', …] }] */
+export function groupByParallel(classes: string[]): { num: number; classes: string[] }[] {
+  const map = new Map<number, string[]>();
+  for (const cls of classes) {
+    const num = Number(String(cls).replace(/\D/g, ''));
+    if (!Number.isFinite(num) || num <= 0) continue;
+    const list = map.get(num) ?? [];
+    list.push(normalizeClass(cls));
+    map.set(num, list);
+  }
+  return [...map.entries()]
+    .sort((a, b) => a[0] - b[0])
+    .map(([num, list]) => ({
+      num,
+      classes: list.sort((a, b) => a.localeCompare(b, 'ru')),
+    }));
+}
+
+
+/** Класс существует в школе: формат И наличие в списке смен. */
 export function isValidClass(input: string): boolean {
   const c = normalizeClass(input);
-  return /^\d{1,2}[А-ЯЁA-Z]?$/.test(c);
+  if (!/^\d{1,2}[А-ЯЁA-Z]$/.test(c)) return false;
+  return ALL_CLASSES.includes(c);
 }
 
 /** Разбор ввода: поддерживает «Фамилия Имя», «Имя Фамилия» и необязательный отчество. */

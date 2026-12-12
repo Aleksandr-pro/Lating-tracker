@@ -42,4 +42,7 @@ if ! node tests/pin.smoke.mjs "${BASE}"; then echo "— лог воркера �
 echo "▸ Дымовой тест кабинета директора (.exe)"
 if ! node tests/desktop.smoke.mjs "${BASE}"; then echo "— лог воркера —"; cat "${LOG}"; exit 1; fi
 
+echo "▸ Смены: классы только текущей смены"
+if ! node tests/shift.smoke.mjs "${BASE}"; then echo "— лог воркера —"; cat "${LOG}"; exit 1; fi
+
 echo "✅ E2E пройден"

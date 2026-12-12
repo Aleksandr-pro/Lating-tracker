@@ -34,6 +34,14 @@ for (const file of ['web/config.js', 'web/app.js']) {
 }
 
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+
+// Класс для сценариев берём из активной смены — иначе после 12:00 сервер ответит WRONG_SHIFT
+let liveClasses = [];
+try {
+  const liveCfg = await (await fetch(new URL('/api/config', BASE).href)).json();
+  liveClasses = Array.isArray(liveCfg.shiftClasses) ? liveCfg.shiftClasses : [];
+} catch {}
+const CLASS_FOR_TEST = liveClasses[liveClasses.length - 1] || '10Б';
 const $ = (sel) => window.document.querySelector(sel);
 const $$ = (sel) => Array.from(window.document.querySelectorAll(sel));
 
@@ -70,7 +78,7 @@ check('поле класса не скрыто', window.getComputedStyle($('#cla
 check('подсказка просит указать класс для нового', $('#name-hint').textContent.includes('Первый раз'));
 check('кнопка отправки активна', $('#submit-btn').disabled === false);
 
-$('#class-input').value = '10Б';
+$('#class-input').value = CLASS_FOR_TEST;
 $('#class-input').dispatchEvent(new window.Event('input', { bubbles: true }));
 $('#submit-btn').click();
 await wait(900);
@@ -88,13 +96,13 @@ await wait(700);
 const suggestions = $$('.suggestion');
 check('появилась подсказка для известного ученика', suggestions.length > 0);
 check('класс по-прежнему доступен для правки', window.getComputedStyle($('#class-input')).display !== 'none');
-check('подсказка содержит класс', suggestions[0] && suggestions[0].textContent.includes('10Б'), suggestions[0]?.textContent);
+check('подсказка содержит класс', suggestions[0] && suggestions[0].textContent.includes(CLASS_FOR_TEST), suggestions[0]?.textContent);
 
 if (suggestions[0]) {
   suggestions[0].click();
   await wait(150);
-  check('класс подставлен без ввода', $('#selected-chip').textContent.includes('10Б'));
-  check('класс подставлен в поле', $('#class-input').value === '10Б');
+  check('класс подставлен без ввода', $('#selected-chip').textContent.includes(CLASS_FOR_TEST));
+  check('класс подставлен в поле', $('#class-input').value === CLASS_FOR_TEST);
   $('#submit-btn').click();
   await wait(900);
   check('повторная отметка распознана', $('#result-card').textContent.includes('Уже отмечен'), $('#result-card').textContent);
@@ -158,22 +166,35 @@ try {
   execFileSync('node', ['scripts/set-api-base.mjs', 'none'], { stdio: 'pipe' });
 }
 
-// --- Классы школы: А, Б, В, Г; в 11-м нет Г ---
+// --- Классы по сменам: показываются только классы активной смены ---
+const cfgNow = await (await fetch(BASE + '/api/config')).json();
 const chipClasses = $$('#class-chips .chip').map((c) => c.dataset.cls);
-check('есть классы В и Г', chipClasses.includes('8В') && chipClasses.includes('8Г'), chipClasses.slice(0, 6).join(','));
-check('11А, 11Б, 11В есть', ['11А', '11Б', '11В'].every((c) => chipClasses.includes(c)));
-check('11Г отсутствует', !chipClasses.includes('11Г'));
-check('всего классов 43 (10×4 + 3)', chipClasses.length === 43, String(chipClasses.length));
+check('плашка смены видна', $('#shift-line').hidden === false);
+check('смена подписана верно', $('#shift-badge').textContent.trim() === `${cfgNow.shift} смена`, $('#shift-badge').textContent);
+check('показаны классы активной смены', chipClasses.join(',') === (cfgNow.shiftClasses || []).join(','), chipClasses.join(','));
+check('классов другой смены нет', cfgNow.shift === 2 ? !chipClasses.includes('8А') : !chipClasses.includes('6Д'));
+check('несуществующих классов нет', !chipClasses.includes('8Д') && !chipClasses.includes('12А'));
 
-// запись в Г-класс проходит успешно
+// отметка в класс активной смены проходит успешно
+const clsNow = chipClasses[chipClasses.length - 1];
 nameInput.value = `Голиков ${rnd(3)}`;
 nameInput.dispatchEvent(new window.Event('input', { bubbles: true }));
 await wait(500);
-$('#class-input').value = '7Г';
+$('#class-input').value = clsNow;
 $('#class-input').dispatchEvent(new window.Event('input', { bubbles: true }));
 $('#submit-btn').click();
 await wait(900);
-check('ученик из 7Г отмечен', $('#result-card').textContent.includes('7Г'), $('#result-card').textContent);
+check(`ученик из ${clsNow} отмечен`, $('#result-card').textContent.includes(clsNow), $('#result-card').textContent);
+
+// класс из другой смены подсвечивается как неверный
+const otherShift = cfgNow.shift === 2 ? '8А' : '6Д';
+$('#class-input').value = otherShift;
+$('#class-input').dispatchEvent(new window.Event('input', { bubbles: true }));
+await wait(300);
+check('класс другой смены помечен ошибкой', $('#class-input').classList.contains('is-invalid'));
+check('подсказка о смене показана', $('#class-hint').hidden === false, $('#class-hint').textContent);
+$('#class-input').value = '';
+$('#class-input').dispatchEvent(new window.Event('input', { bubbles: true }));
 
 // --- Настройки школы: форма и переключатель правок ---
 window.document.querySelector('#open-settings').click();
