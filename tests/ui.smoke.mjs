@@ -267,6 +267,19 @@ nameInput.dispatchEvent(new window.Event('input', { bubbles: true }));
 await wait(800);
 check('подсказки находятся при вводе строчными', $$('#suggestions .suggestion').length > 0 || $('#class-input').value.length > 0);
 
+// --- «Т9»: подсказки находят ученика по опечатке в фамилии ---
+const typoName = NEW_NAME.slice(0, 3) + 'ь' + NEW_NAME.slice(4); // одна буква на месте другой
+nameInput.value = typoName;
+nameInput.dispatchEvent(new window.Event('input', { bubbles: true }));
+await wait(900);
+const typoSuggestions = $$('#suggestions .suggestion');
+check('по опечатке в фамилии подсказка есть', typoSuggestions.length > 0, typoName);
+check('подсказка — нужный ученик', typoSuggestions.some((el) => el.textContent.includes(NEW_NAME)), typoSuggestions.map((e) => e.textContent).join(' | '));
+check('пометка «исправлена опечатка»', typoSuggestions.some((el) => el.querySelector('.suggestion-fix')), typoName);
+nameInput.value = '';
+nameInput.dispatchEvent(new window.Event('input', { bubbles: true }));
+await wait(200);
+
 // --- В интерфейсе нет настройки сервера ---
 check('нет поля адреса сервера', !window.document.querySelector('#api-base'));
 check('нет поля PIN в интерфейсе', !window.document.querySelector('#admin-pin'));
