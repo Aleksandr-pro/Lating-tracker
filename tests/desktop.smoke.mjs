@@ -47,7 +47,10 @@ check('метрики заполнены', $('#m-total').textContent !== '', $('
 check('топ-10 есть', $$('#top-list .top-item').length > 0);
 check('журнал действий есть', $$('#audit-list .audit-item').length > 0);
 
-// фильтр параллель -> буква
+// фильтр параллель -> буква: «Вся история», данные этой сессии точно попадут
+$$('.side-link').find((l) => l.dataset.view === 'all').click();
+await wait(2000);
+check('история содержит записи', $$('#rows-table tbody tr').length > 0, String($$('#rows-table tbody tr').length));
 check('буквы скрыты без параллели', $('#letter-block').hidden === true);
 const gradeBtn = $$('#grade-chips .chip').find((c) => c.dataset.grade === '9');
 gradeBtn.click();
@@ -55,7 +58,7 @@ await wait(900);
 check('буквы появились после выбора параллели', $('#letter-block').hidden === false);
 const letters = $$('#letter-chips .chip').map((c) => c.dataset.letter).filter(Boolean);
 check('буквы для 9 класса: А Б В Г', letters.join('') === 'АБВГ', letters.join(''));
-check('данные отфильтрованы по 9', $$('#rows-table tbody tr').length > 0 && $$('#rows-table tbody tr').every((tr) => tr.children[2].textContent.trim().startsWith('9')));
+check('данные отфильтрованы по 9', $$('#rows-table tbody tr').every((tr) => tr.children[2].textContent.trim().startsWith('9')));
 $$('#letter-chips .chip').find((c) => c.dataset.letter === 'А').click();
 await wait(900);
 check('фильтр по 9А работает', $$('#rows-table tbody tr').every((tr) => tr.children[2].textContent.trim() === '9А'));
@@ -72,7 +75,18 @@ $('#reset-filters').click();
 await wait(900);
 check('фильтры сброшены', $('#letter-block').hidden === true);
 
-// правка записи
+// правка записи: сначала окно правки, затем обязательный PIN
+if (!$('#rows-table tbody [data-edit]')) {
+  // данных этой сессии нет — создаём одну запись через API
+  await fetch(BASE + '/api/checkins', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ name: 'Правкин ' + suffix, class: '9А' }),
+  });
+  $('#refresh-btn').click();
+  await wait(2500);
+}
+check('есть запись для правки', Boolean($('#rows-table tbody [data-edit]')), `строк: ${$$('#rows-table tbody tr').length}`);
 const editBtn = $('#rows-table tbody [data-edit]');
 editBtn.click();
 await wait(300);
@@ -80,7 +94,33 @@ check('окно правки открылось', $('#edit-modal').hidden === fa
 $('#edit-time').value = '09:15';
 $('#edit-form').dispatchEvent(new window.Event('submit', { bubbles: true, cancelable: true }));
 await wait(1200);
-check('окно правки закрылось после сохранения', $('#edit-modal').hidden === true);
+const pinShownFirst = $('#pin-modal').hidden === false;
+check('без PIN открылось окно ввода PIN', pinShownFirst, `pin hidden=${$('#pin-modal').hidden}, edit hidden=${$('#edit-modal').hidden}`);
+
+const typePin = async (pin) => {
+  for (const d of pin.split('')) {
+    $$('#pin-pad .pin-key').find((b) => b.dataset.pin === d).click();
+    await wait(50);
+  }
+};
+// неверный PIN — окно закрывается, правка не выполняется
+if (pinShownFirst) {
+  await typePin('1111');
+  await wait(1500);
+  check('после неверного PIN окно закрыто', $('#pin-modal').hidden === true);
+}
+
+// повторяем с верным PIN
+$$('#rows-table tbody [data-edit]')[0].click();
+await wait(300);
+$('#edit-time').value = '09:20';
+$('#edit-form').dispatchEvent(new window.Event('submit', { bubbles: true, cancelable: true }));
+await wait(500);
+if ($('#pin-modal').hidden === false) await typePin('2525');
+await wait(1600);
+check('верный PIN выполнил правку', $('#edit-modal').hidden === true && $('#pin-modal').hidden === true);
+check('время изменилось на 09:20', $$('#rows-table tbody tr').some((tr) => tr.children[4].textContent.trim() === '09:20'), $$('#rows-table tbody tr').map((tr) => tr.children[4].textContent.trim()).join(','));
+check('PIN запомнился на сессию — повторная правка без окна', $('#pin-modal').hidden === true);
 
 // раздел «Удалённые»
 $$('.side-link').find((l) => l.dataset.view === 'deleted').click();

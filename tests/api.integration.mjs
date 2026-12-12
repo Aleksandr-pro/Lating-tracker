@@ -80,8 +80,10 @@ check('фильтр по классу работает', byClass.json.rows.every
 const badDate = await req('/api/report?date=2026-02-30');
 check('некорректная дата игнорируется (сегодня)', badDate.json.date === cfg.json.today);
 
-// 7. CSV
-const csv = await req(`/api/report?date=${cfg.json.today}&format=csv`);
+// 7. CSV (выгрузка защищена PIN)
+const csvNoPin = await req(`/api/report?date=${cfg.json.today}&format=csv`);
+check('CSV без PIN не выгружается', csvNoPin.status === 401, String(csvNoPin.status));
+const csv = await req(`/api/report?date=${cfg.json.today}&format=csv`, { headers: { 'x-admin-pin': '2525' } });
 check('CSV содержит заголовок и разделитель ;', csv.text.replace(/^\uFEFF/, '').startsWith('№;') && csv.text.includes('Фамилия и имя'));
 check('CSV содержит нашего ученика', csv.text.includes(`${surname} ${firstName}`));
 check('CSV: content-type text/csv', (csv.headers.get('content-type') || '').includes('text/csv'));
@@ -95,19 +97,25 @@ const id = created.json.student.id;
 const card = await req(`/api/students/${id}`);
 check('карточка ученика 200', card.status === 200 && card.json.student.id === id);
 check('история ученика содержит отметку', card.json.checkins.length >= 1);
-const upd = await req(`/api/students/${id}`, {
+const updNoPin = await req(`/api/students/${id}`, {
   method: 'PUT',
   headers: { 'content-type': 'application/json' },
   body: JSON.stringify({ class: '9Б' }),
 });
-check('класс обновляется', upd.status === 200);
+check('смена класса без PIN просит PIN', updNoPin.status === 401 && updNoPin.json?.code === 'PIN_REQUIRED');
+const upd = await req(`/api/students/${id}`, {
+  method: 'PUT',
+  headers: { 'content-type': 'application/json', 'x-admin-pin': '2525' },
+  body: JSON.stringify({ class: '9Б' }),
+});
+check('класс обновляется после PIN', upd.status === 200);
 const card2 = await req(`/api/students/${id}`);
 check('новый класс сохранён', card2.json.student.class === '9Б');
 
 // 10. отмена отметки
 const checkinId = created.json.checkin.id;
-const del = await req(`/api/checkins/${checkinId}`, { method: 'DELETE' });
-check('отмена отметки 200', del.status === 200);
+const del = await req(`/api/checkins/${checkinId}`, { method: 'DELETE', headers: { 'x-admin-pin': '2525' } });
+check('отмена отметки 200 с PIN', del.status === 200);
 const afterDel = await req(`/api/report?date=${cfg.json.today}`);
 check('отменённая отметка не попадает в отчёт', !afterDel.json.rows.some((r) => r.id === checkinId));
 
@@ -138,6 +146,8 @@ check('регистрация создаёт аккаунт', regRes.json?.ok ==
 check('первый аккаунт — директор, иначе завуч', regRes.json?.account?.role === (isFirst ? 'director' : 'staff'), regRes.json?.account?.role);
 const adminToken = regRes.json?.token || '';
 const authHeader = { authorization: `Bearer ${adminToken}` };
+// Правки требуют PIN, он зашит в сборку — 2525
+const editHeader = { 'content-type': 'application/json', 'x-admin-pin': '2525', ...authHeader };
 
 // Логин уже занят этим же запуском — проверяем независимо от лимита аккаунтов
 const dupLogin = await post('/api/auth/register', { login: 'director', name: 'Дубль', password: 'secret123' });
@@ -172,36 +182,66 @@ const mark = await post('/api/checkins', { name: `Правкин${uniq} Анна
 const adminCheckinId = mark.json?.checkin?.id;
 check('отметка создана для проверки правок', Boolean(adminCheckinId));
 
-const patched = await req(`/api/admin/checkins/${adminCheckinId}`, {
+const patchNoPin = await req(`/api/admin/checkins/${adminCheckinId}`, {
   method: 'PATCH',
   headers: { 'content-type': 'application/json', ...authHeader },
+  body: JSON.stringify({ time: '08:31', date: mark.json?.checkin?.date }),
+});
+check('правка без PIN просит PIN', patchNoPin.status === 401 && patchNoPin.json?.code === 'PIN_REQUIRED', String(patchNoPin.status));
+
+const wrongPin = await req(`/api/admin/checkins/${adminCheckinId}`, {
+  method: 'PATCH',
+  headers: { 'content-type': 'application/json', 'x-admin-pin': '1111', ...authHeader },
+  body: JSON.stringify({ time: '08:31', date: mark.json?.checkin?.date }),
+});
+check('неверный PIN не даёт править', wrongPin.status === 401 && wrongPin.json?.code === 'PIN_REQUIRED');
+
+const patched = await req(`/api/admin/checkins/${adminCheckinId}`, {
+  method: 'PATCH',
+  headers: editHeader,
   body: JSON.stringify({ time: '08:31', date: mark.json?.checkin?.date }),
 });
 check('директор меняет время отметки', patched.json?.ok === true && patched.json.time === '08:31:00', JSON.stringify(patched.json));
 
 const studentEdit = await req(`/api/admin/students/${mark.json.student.id}`, {
   method: 'PATCH',
-  headers: { 'content-type': 'application/json', ...authHeader },
+  headers: editHeader,
   body: JSON.stringify({ class: '6Б' }),
 });
 check('директор меняет класс ученика', studentEdit.json?.ok === true);
 
-const removed = await req(`/api/admin/checkins/${adminCheckinId}`, {
+const removeNoPin = await req(`/api/admin/checkins/${adminCheckinId}`, {
   method: 'DELETE',
   headers: { 'content-type': 'application/json', ...authHeader },
   body: JSON.stringify({ reason: 'тест' }),
 });
-check('директор удаляет отметку', removed.json?.ok === true);
+check('удаление без PIN просит PIN', removeNoPin.status === 401 && removeNoPin.json?.code === 'PIN_REQUIRED');
+
+const removed = await req(`/api/admin/checkins/${adminCheckinId}`, {
+  method: 'DELETE',
+  headers: editHeader,
+  body: JSON.stringify({ reason: 'тест' }),
+});
+check('директор удаляет отметку после PIN', removed.json?.ok === true);
 
 const afterDelete = await req('/api/admin/history?view=all', { headers: authHeader });
 check('удалённая запись видна в архиве', (afterDelete.json.deleted || []).some((r) => r.id === adminCheckinId));
 check('удалённой записи нет в основном списке', !(afterDelete.json.rows || []).some((r) => r.id === adminCheckinId));
 
-const restoredAuth = await req(`/api/admin/checkins/${adminCheckinId}/restore`, { method: 'POST', headers: authHeader });
+const restoredAuth = await req(`/api/admin/checkins/${adminCheckinId}/restore`, { method: 'POST', headers: editHeader });
 check('восстановление записи', restoredAuth.json?.ok === true);
 
 const withoutAuth = await req(`/api/admin/checkins/${adminCheckinId}`, { method: 'DELETE' });
 check('удаление без входа запрещено', withoutAuth.status === 401);
+
+// Отмена отметки на экране отметки (мобильный путь) тоже требует PIN 2525
+const mark2 = await post('/api/checkins', { name: `Пин${uniq} Проверка`, class: '5В' });
+const voidNoPin = await req(`/api/checkins/${mark2.json.checkin.id}`, { method: 'DELETE' });
+check('отмена отметки без PIN просит PIN', voidNoPin.status === 401 && voidNoPin.json?.code === 'PIN_REQUIRED');
+const voidWrong = await req(`/api/checkins/${mark2.json.checkin.id}`, { method: 'DELETE', headers: { 'x-admin-pin': '0000' } });
+check('отмена отметки с неверным PIN запрещена', voidWrong.status === 401);
+const voidOk = await req(`/api/checkins/${mark2.json.checkin.id}`, { method: 'DELETE', headers: { 'x-admin-pin': '2525' } });
+check('отмена отметки с PIN 2525 проходит', voidOk.status === 200);
 
 const logout = await req('/api/auth/logout', { method: 'POST', headers: authHeader });
 check('выход выполнен', logout.json?.ok === true);

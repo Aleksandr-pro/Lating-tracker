@@ -190,6 +190,15 @@ editsToggle.checked = false;
 editsToggle.dispatchEvent(new window.Event('change', { bubbles: true }));
 $('#save-settings').click();
 await wait(900);
+// сохранение настроек защищено PIN — вводим его на цифровой панели
+if (!$('#pin-sheet').hidden) {
+  for (const d of '2525') {
+    const key = $$('#pin-pad .pin-key').find((b) => b.dataset.pin === d);
+    key.click();
+    await wait(60);
+  }
+  await wait(1200);
+}
 check('после выключения правок body.edits-disabled', window.document.body.classList.contains('edits-disabled'));
 $('#refresh-btn').click();
 await wait(700);
@@ -207,6 +216,13 @@ $('#set-edits-allowed').checked = true;
 $('#set-edits-allowed').dispatchEvent(new window.Event('change', { bubbles: true }));
 $('#save-settings').click();
 await wait(900);
+if (!$('#pin-sheet').hidden) {
+  for (const d of '2525') {
+    $$('#pin-pad .pin-key').find((b) => b.dataset.pin === d).click();
+    await wait(60);
+  }
+  await wait(1200);
+}
 check('после включения правок класс снят', !window.document.body.classList.contains('edits-disabled'));
 window.document.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Escape' }));
 await wait(150);

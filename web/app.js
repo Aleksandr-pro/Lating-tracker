@@ -21,6 +21,9 @@
     return Capacitor.registerPlugin(name);
   }
 
+  // PIN не сохраняем на диск: живёт в памяти, пока приложение открыто
+  let sessionPin = '';
+
   const stored = JSON.parse(localStorage.getItem(STORE_KEY) || '{}');
   // Сервер — часть приложения: адрес задаётся при сборке (web/config.js) или совпадает
   // с адресом самой страницы. В интерфейсе он не настраивается.
@@ -68,16 +71,44 @@
       err.status = 0;
       throw err;
     }
-    const headers = { ...(options.headers || {}) };
-    if (options.body && !headers['content-type']) headers['content-type'] = 'application/json';
-    const res = await fetch(url, { ...options, headers });
-    let data = null;
-    const text = await res.text();
-    try {
-      data = text ? JSON.parse(text) : null;
-    } catch {
-      data = { raw: text };
+    const send = async (pin) => {
+      const headers = { ...(options.headers || {}) };
+      if (options.body && !headers['content-type']) headers['content-type'] = 'application/json';
+      if (pin) headers['x-admin-pin'] = pin;
+      const res = await fetch(url, { ...options, headers });
+      const text = await res.text();
+      let data = null;
+      try {
+        data = text ? JSON.parse(text) : null;
+      } catch {
+        data = { raw: text };
+      }
+      return { res, data };
+    };
+
+    let { res, data } = await send(sessionPin);
+
+    // Сервер просит PIN — показываем окно и повторяем действие после ввода
+    if (!res.ok && res.status === 401 && data && data.code === 'PIN_REQUIRED') {
+      if (sessionPin) sessionPin = ''; // PIN не подошёл — спрашиваем заново
+      const pin = await askPin(data.error);
+      if (!pin) {
+        const err = new Error('Отменено: нужен PIN');
+        err.status = 401;
+        err.cancelled = true;
+        throw err;
+      }
+      sessionPin = pin;
+      ({ res, data } = await send(pin));
+      if (!res.ok && res.status === 401 && data && data.code === 'PIN_REQUIRED') {
+        sessionPin = '';
+        const err = new Error('Неверный PIN');
+        err.status = 401;
+        err.data = data;
+        throw err;
+      }
     }
+
     if (!res.ok) {
       const err = new Error((data && data.error) || `Ошибка ${res.status}`);
       err.status = res.status;
@@ -85,6 +116,78 @@
       throw err;
     }
     return data;
+  }
+
+  // ---------------------------------------------------------------------
+  // Окно ввода PIN
+  // ---------------------------------------------------------------------
+
+  let pinResolver = null;
+  let pinValue = '';
+
+  function askPin(hint) {
+    return new Promise((resolve) => {
+      pinResolver = resolve;
+      pinValue = '';
+      $('#pin-hint').textContent = hint || 'PIN нужен для изменения и отмены отметок.';
+      $('#pin-error').hidden = true;
+      $('#pin-dots').classList.remove('is-error', 'is-shake');
+      renderPinDots();
+      openSheet('pin-sheet');
+    });
+  }
+
+  function renderPinDots() {
+    const dots = $$('#pin-dots span');
+    dots.forEach((dot, i) => dot.classList.toggle('is-filled', i < pinValue.length));
+  }
+
+  function closePin(result) {
+    const resolve = pinResolver;
+    pinResolver = null;
+    pinValue = '';
+    closeSheets();
+    if (resolve) resolve(result);
+  }
+
+  function pinError(message) {
+    const box = $('#pin-dots');
+    box.classList.add('is-error', 'is-shake');
+    setTimeout(() => box.classList.remove('is-shake'), 330);
+    const err = $('#pin-error');
+    err.textContent = message;
+    err.hidden = false;
+    pinValue = '';
+    renderPinDots();
+    if (navigator.vibrate) navigator.vibrate(120);
+  }
+
+  function pinPress(key) {
+    if (key === 'clear') {
+      pinValue = '';
+      renderPinDots();
+      return;
+    }
+    if (key === 'back') {
+      pinValue = pinValue.slice(0, -1);
+      renderPinDots();
+      return;
+    }
+    if (!/^\d$/.test(key) || pinValue.length >= 4) return;
+    pinValue += key;
+    $('#pin-error').hidden = true;
+    $('#pin-dots').classList.remove('is-error');
+    renderPinDots();
+    if (pinValue.length === 4) {
+      // Отдаём введённое значение: проверку делает сервер
+      const value = pinValue;
+      const resolve = pinResolver;
+      pinResolver = null;
+      pinValue = '';
+      if (navigator.vibrate) navigator.vibrate(30);
+      closeSheets();
+      if (resolve) resolve(value);
+    }
   }
 
   // ---------------------------------------------------------------------
@@ -158,6 +261,12 @@
   function closeSheets() {
     $$('.sheet').forEach((el) => (el.hidden = true));
   }
+
+  /** Закрытие окна PIN пользователем — действие отменяется. */
+  document.addEventListener('click', (e) => {
+    if (!pinResolver) return;
+    if (e.target.closest('#pin-sheet [data-close]')) closePin('');
+  });
 
   let toastTimer = null;
   function toast(text, kind = '') {
@@ -696,12 +805,22 @@
     return `${school} - опоздания - ${scope}.${ext}`;
   }
 
+  /** Подтверждение PIN перед действием (выгрузка и отправка отчёта). */
+  async function askPinFor(hint) {
+    if (sessionPin) return true;
+    const pin = await askPin(hint);
+    if (!pin) return false;
+    sessionPin = pin;
+    return true;
+  }
+
   async function downloadCsv() {
     const data = state._lastHistory;
     if (!data || !(data.rows || []).length) {
       toast('Нет данных для выгрузки', 'error');
       return;
     }
+    if (!(await askPinFor('Для выгрузки отчёта введите PIN'))) return;
     const csv = buildCsv(data);
     const filename = reportFileName(data, 'csv');
     try {
@@ -750,6 +869,7 @@
       toast('Нет данных для отправки', 'error');
       return;
     }
+    if (!(await askPinFor('Для отправки отчёта введите PIN'))) return;
     const csv = buildCsv(data);
     const filename = reportFileName(data, 'csv');
     const text = buildTextReport(data);
@@ -803,6 +923,7 @@
       toast('Нет данных для отправки', 'error');
       return;
     }
+    if (!(await askPinFor('Для отправки отчёта на почту введите PIN'))) return;
     const school = (state.config && state.config.schoolName) || 'Школа';
     const subject = `${school} — опоздания — ${data.label || ''}`;
     const body = buildTextReport(data) + '\n\nCSV-файл приложите из загрузок (кнопка «Скачать CSV»).';
@@ -871,6 +992,7 @@
         await openStudent(s.id);
         await loadToday();
       } catch (err) {
+        if (err.cancelled) return;
         toast(err.message, 'error');
       }
     });
@@ -882,13 +1004,14 @@
           toast('Отмена требует PIN', 'error');
           return;
         }
-        if (!confirm('Отменить эту отметку?')) return;
+        if (!confirm('Отменить эту отметку? Потребуется PIN.')) return;
         try {
           await api('/api/checkins/' + checkinId, { method: 'DELETE' });
           toast('Отметка отменена');
           await openStudent(s.id);
           await loadToday();
         } catch (err) {
+          if (err.cancelled) return;
           toast(err.message, 'error');
         }
       });
@@ -1083,6 +1206,24 @@
     $('#btn-share').addEventListener('click', shareCsv);
     $('#btn-mail').addEventListener('click', mailCsv);
 
+    // окно PIN: кнопки и физическая клавиатура
+    $('#pin-pad').addEventListener('click', (e) => {
+      const btn = e.target.closest('.pin-key');
+      if (btn) pinPress(btn.dataset.pin);
+    });
+    document.addEventListener('keydown', (e) => {
+      if ($('#pin-sheet').hidden || !pinResolver) return;
+      if (/^\d$/.test(e.key)) {
+        e.preventDefault();
+        pinPress(e.key);
+      } else if (e.key === 'Backspace') {
+        e.preventDefault();
+        pinPress('back');
+      } else if (e.key === 'Escape') {
+        closePin('');
+      }
+    });
+
     // настройки
     $('#open-settings').addEventListener('click', openSettings);
     $$('[data-close]').forEach((el) => el.addEventListener('click', closeSheets));
@@ -1108,7 +1249,7 @@
         toast('Настройки сохранены');
         await loadToday();
       } catch (err) {
-        toast(err.message || 'Не удалось сохранить', 'error');
+        if (!err.cancelled) toast(err.message || 'Не удалось сохранить', 'error');
       } finally {
         btn.disabled = false;
       }

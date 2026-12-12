@@ -162,7 +162,22 @@ npm run dev                  # http://localhost:8787
 | `SCHOOL_NAME` | название, если в настройках пусто | `Школа №12` |
 | `SCHOOL_TZ` | часовой пояс для даты/времени | `Asia/Aqtobe` |
 | `DEDUPE_MINUTES` | окно защиты от дублей, мин (0 — одна отметка в день) | `10` |
-| `ADMIN_PIN` | PIN для правок и выгрузки (пусто — без пароля) | `2468` |
+| `ADMIN_PIN` | PIN для правок и выгрузки (по умолчанию `2525`) | `2525` |
+
+**PIN для правок — `2525`.** Он зашит в сборку (`worker/src/index.ts`, `DEFAULT_ADMIN_PIN`),
+поэтому ничего настраивать не нужно. PIN спрашивается в самом приложении:
+
+* отмена отметки;
+* смена класса и ФИО ученика;
+* сохранение настроек школы;
+* выгрузка и отправка отчёта (CSV);
+* в кабинете директора — правка, удаление и восстановление записей.
+
+Окно ввода — цифровая панель с четырьмя точками; работает и физическая клавиатура
+(цифры, Backspace, Escape). После верного PIN он помнится до закрытия приложения
+(на диск не пишется), неверный — окно открывается снова.
+Сервер при отказе отвечает `401` с кодом `PIN_REQUIRED`, интерфейс по этому коду
+показывает окно и повторяет действие.
 
 ---
 
@@ -259,11 +274,11 @@ npm run desktop:pack     # dist-desktop/LatingTracker-Setup-1.0.0.exe
 | `GET` | `/api/students/:id` | карточка ученика и его история |
 | `PUT` | `/api/students/:id` | изменить класс/ФИО (PIN) |
 | `POST` | `/api/checkins` | отметка: `{ "name": "Иванов Иван", "class": "8А" }` |
-| `DELETE` | `/api/checkins/:id` | отменить отметку (PIN) |
+| `DELETE` | `/api/checkins/:id` | отменить отметку (нужен PIN `2525`) |
 | `GET` | `/api/report?date=2026-12-10` | отчёт за день |
 | `GET` | `/api/report?month=2026-12` | отчёт за месяц |
 | `GET` | `/api/report?from=…&to=…&class=8А` | отчёт за период |
-| `GET` | `/api/report?date=…&format=csv` | выгрузка CSV |
+| `GET` | `/api/report?date=…&format=csv&pin=2525` | выгрузка CSV (нужен PIN) |
 | `GET` | `/api/dates` | дни, в которые были опоздания |
 | `GET` | `/api/settings` | настройки школы (в т.ч. `editsAllowed`) |
 | `PUT` | `/api/settings` | сохранить настройки школы |
@@ -278,7 +293,9 @@ npm run desktop:pack     # dist-desktop/LatingTracker-Setup-1.0.0.exe
 | `POST` | `/api/admin/checkins/:id/restore` | вернуть удалённую запись |
 | `PATCH` | `/api/admin/students/:id` | изменить ФИО/класс ученика |
 
-Маршруты `/api/admin/*` требуют токен (`Authorization: Bearer …`) и без него отвечают `401`.
+Маршруты `/api/admin/*` требуют токен (`Authorization: Bearer …`) **и** PIN:
+без токена — `401 UNAUTHORIZED`, без PIN — `401 PIN_REQUIRED`.
+Правки в мобильном интерфейсе тоже требуют PIN — в заголовке `x-admin-pin`.
 
 Ответ `POST /api/checkins` для нового ученика без класса — `422` с кодом `CLASS_REQUIRED`.
 
