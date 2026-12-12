@@ -1203,7 +1203,7 @@ async function route(request: Request, env: Env, url: URL, path: string): Promis
   if (path === '/api/students') {
     if (method === 'GET') {
       const q = url.searchParams.get('q') || '';
-      if (q.trim().length < 2) return json({ ok: true, students: [] });
+      if (q.trim().length < 1) return json({ ok: true, students: [] });
       return json({ ok: true, students: await searchStudents(env, q) });
     }
   }

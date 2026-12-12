@@ -38,6 +38,7 @@
     query: '',
     suggestions: [],
     knownStudents: [], // словарь учеников для мгновенных подсказок («Т9»)
+    autoPick: null, // ученик, распознанный по первым буквам
     selected: null, // { name, class }
     report: null,
     history: { period: 'day', date: todayIso(), month: todayIso().slice(0, 7), from: '', to: '', klass: '' },
@@ -481,7 +482,13 @@
   function localSuggestions(q) {
     const pool = state.knownStudents || [];
     if (!pool.length) return [];
-    return pool
+    const qw = nameWords(q);
+    if (!qw.length) return [];
+    const typed = qw[qw.length - 1];
+    // Сначала — чьё-то слово ФИО начинается с набранного (самое частое и мгновенное)
+    const prefixed = pool.filter((s) => nameWords(s.name).some((w) => w.startsWith(typed)));
+    const rest = prefixed.length >= 6 ? [] : pool.filter((s) => !prefixed.includes(s));
+    return [...prefixed, ...rest]
       .map((s) => ({ s, sc: nameScore(q, s.name) }))
       .filter((r) => r.sc >= 0.62)
       .sort((a, b) => b.sc - a.sc)
@@ -489,8 +496,80 @@
       .map((r) => r.s);
   }
 
+  /**
+   * Раннее распознавание: ввод уже однозначно указывает на одного ученика.
+   * «оси» → Осипов Александр, если других «Оси…» нет.
+   */
+  function earlyPick(q) {
+    const pool = state.knownStudents || [];
+    const qw = nameWords(q);
+    if (!pool.length || !qw.length) return null;
+    const typed = qw[qw.length - 1];
+    if (typed.length < 2) return null;
+    // Быстрый отбор: последнее набранное слово — начало слова в ФИО.
+    // Сравниваем только по этим кандидатам, а не по всей школе (мгновенно даже на 1000 учеников).
+    const candidates = pool.filter((s) => nameWords(s.name).some((w) => w.startsWith(typed)));
+    if (!candidates.length) return null;
+    if (candidates.length === 1) return candidates[0];
+    const scored = candidates
+      .map((s) => ({ s, sc: nameScore(q, s.name) }))
+      .sort((a, b) => b.sc - a.sc);
+    const first = scored[0];
+    const second = scored[1];
+    // Явный лидер нужен, только если кандидатов несколько
+    if (!first || (second && second.sc - first.sc < 0.08)) return null;
+    return first.s;
+  }
+
+  /** То же раннее распознавание, но по списку из ответа сервера. */
+  function earlyPickFrom(items, q) {
+    const qw = nameWords(q);
+    if (!items || !items.length || !qw.length) return null;
+    const typed = qw[qw.length - 1];
+    if (typed.length < 2) return null;
+    const scored = items
+      .map((s) => ({ s, sc: nameScore(q, s.name) }))
+      .sort((a, b) => b.sc - a.sc);
+    const first = scored[0];
+    if (!first || first.sc < 0.72) return null;
+    if (!nameWords(first.s.name).some((w) => w.startsWith(typed))) return null;
+    const second = scored[1];
+    if (second && second.sc - first.sc < 0.08) return null;
+    return first.s;
+  }
+
+  /** Карточка «похоже, это он» — заполняется сама по первым буквам. */
+  function renderAutoPick() {
+    const box = $('#auto-pick');
+    if (!box) return;
+    const pick = state.autoPick;
+    if (!pick || state.selected) {
+      box.hidden = true;
+      box.innerHTML = '';
+      return;
+    }
+    box.hidden = false;
+    box.innerHTML = `
+      <div class="auto-pick-main">
+        <div class="avatar">${esc(initials(pick.name))}</div>
+        <div class="auto-pick-text">
+          <div class="auto-pick-name">${esc(pick.name)}</div>
+          <div class="auto-pick-meta">${esc(pick.class)} класс · распознано по первым буквам</div>
+        </div>
+      </div>
+      <button class="btn btn-primary auto-pick-btn" id="auto-pick-go">Отметить</button>`;
+    const go = box.querySelector('#auto-pick-go');
+    if (go) {
+      go.addEventListener('click', (e) => {
+        e.preventDefault();
+        selectStudent(pick.name, pick.class);
+        submitCheckin();
+      });
+    }
+  }
+
   async function searchStudents(q) {
-    if (!q || q.trim().length < 2) return [];
+    if (!q || q.trim().length < 1) return [];
     try {
       const data = await api('/api/students?q=' + encodeURIComponent(q.trim()));
       return data.students || [];
@@ -505,9 +584,10 @@
       toast('Введите фамилию и имя', 'error');
       return;
     }
+    const who = state.selected || state.autoPick;
     const payload = {
-      name: state.selected ? state.selected.name : nameInput,
-      class: state.selected ? state.selected.class : $('#class-input').value.trim(),
+      name: who ? who.name : nameInput,
+      class: who ? who.class : $('#class-input').value.trim(),
       deviceId: settings.deviceId,
     };
     if (state.busy) return;
@@ -604,7 +684,7 @@
   }
 
   function canSubmit() {
-    return Boolean(state.selected || $('#name-input').value.trim());
+    return Boolean(state.selected || state.autoPick || $('#name-input').value.trim());
   }
 
   // ---------------------------------------------------------------------
@@ -812,6 +892,8 @@
 
   function selectStudent(name, cls) {
     state.selected = { name, class: cls || '' };
+    state.autoPick = null;
+    renderAutoPick();
     state.suggestions = [];
     renderSuggestions();
     $('#suggestions').hidden = true;
@@ -833,6 +915,8 @@
 
   function resetForm() {
     state.selected = null;
+    state.autoPick = null;
+    renderAutoPick();
     state.suggestions = [];
     $('#name-input').value = '';
     $('#class-input').value = '';
@@ -1149,7 +1233,9 @@
       }
       clearClassInvalid();
       clearTimeout(searchTimer);
-      if (q.trim().length < 2) {
+      state.autoPick = null;
+      renderAutoPick();
+      if (q.trim().length < 1) {
         updateSubmitState();
         return;
       }
@@ -1163,27 +1249,50 @@
         // пока ввод не совпал с известным учеником точно.
         setClassHint(!quick.some((s) => nameEquals(s.name, q)));
       }
+      // Ещё не дописал, но уже понятно, кто это — показываем карточку сразу
+      state.autoPick = earlyPick(q);
+      renderAutoPick();
       searchTimer = setTimeout(async () => {
+        // С одной буквы работаем локально: словарь уже на телефоне
+        if (q.trim().length < 2) {
+          updateSubmitState();
+          return;
+        }
         const items = await searchStudents(q);
         if (nameInput.value !== q) return;
         state.suggestions = items;
         renderSuggestions();
+        if (!state.autoPick && !state.selected) {
+          // Словарь ещё не загрузился (или офлайн) — берём однозначный ответ сервера
+          const local = earlyPickFrom(items, q);
+          if (local) {
+            state.autoPick = local;
+            renderAutoPick();
+          }
+        }
         // Если точного совпадения нет и ввод похож на новое ФИО — подсказываем про класс
         const exact = items.some((s) => nameEquals(s.name, q));
-        if (!exact && q.trim().split(/\s+/).length >= 2) {
+        if (!exact && !state.autoPick && q.trim().split(/\s+/).length >= 2) {
           setClassHint(true);
           $('#class-input').classList.add('is-recommended');
         } else {
           setClassHint(false);
           $('#class-input').classList.remove('is-recommended');
         }
-      }, 220);
+        updateSubmitState();
+      }, 90);
       updateSubmitState();
     });
 
     nameInput.addEventListener('keydown', (e) => {
       if (e.key === 'Enter') {
         e.preventDefault();
+        if (state.autoPick) {
+          const pick = state.autoPick;
+          selectStudent(pick.name, pick.class);
+          submitCheckin();
+          return;
+        }
         if (state.suggestions.length) {
           const first = state.suggestions[0];
           selectStudent(first.name, first.class);
