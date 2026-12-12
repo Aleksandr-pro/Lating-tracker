@@ -37,6 +37,7 @@
     view: 'mark',
     query: '',
     suggestions: [],
+    knownStudents: [], // словарь учеников для мгновенных подсказок («Т9»)
     selected: null, // { name, class }
     report: null,
     history: { period: 'day', date: todayIso(), month: todayIso().slice(0, 7), from: '', to: '', klass: '' },
@@ -324,6 +325,17 @@
     renderHeader();
     renderClassChips();
     applyEditsPolicy();
+    loadKnownStudents();
+  }
+
+  /** Словарь для локального «Т9»: подсказки с опечатками появляются без задержки. */
+  async function loadKnownStudents() {
+    try {
+      const data = await api('/api/students/known');
+      if (Array.isArray(data.students)) state.knownStudents = data.students;
+    } catch {
+      /* офлайн — работаем без словаря */
+    }
   }
 
   async function loadToday() {
@@ -383,6 +395,100 @@
     renderDateList();
   }
 
+  // ---------------------------------------------------------------------
+  // «Т9»: сравнение ФИО с опечатками (то же, что на сервере, но без сети)
+  // ---------------------------------------------------------------------
+
+  function osaDistance(a, b) {
+    const s = String(a || '').toLowerCase().replace(/ё/g, 'е');
+    const t = String(b || '').toLowerCase().replace(/ё/g, 'е');
+    const n = s.length;
+    const m = t.length;
+    if (!n) return m;
+    if (!m) return n;
+    const d = Array.from({ length: n + 1 }, () => new Array(m + 1).fill(0));
+    for (let i = 0; i <= n; i++) d[i][0] = i;
+    for (let j = 0; j <= m; j++) d[0][j] = j;
+    for (let i = 1; i <= n; i++) {
+      for (let j = 1; j <= m; j++) {
+        const cost = s[i - 1] === t[j - 1] ? 0 : 1;
+        let v = Math.min(d[i - 1][j] + 1, d[i][j - 1] + 1, d[i - 1][j - 1] + cost);
+        if (i > 1 && j > 1 && s[i - 1] === t[j - 2] && s[i - 2] === t[j - 1]) v = Math.min(v, d[i - 2][j - 2] + 1);
+        d[i][j] = v;
+      }
+    }
+    return d[n][m];
+  }
+
+  function wordSimilarity(a, b) {
+    const x = String(a || '').toLowerCase().replace(/ё/g, 'е');
+    const y = String(b || '').toLowerCase().replace(/ё/g, 'е');
+    if (!x || !y) return 0;
+    if (x === y) return 1;
+    if (y.length - x.length === 1 && (y.endsWith('а') || y.endsWith('я')) && y.slice(0, -1) === x) return 0.72;
+    if (x.length - y.length === 1 && (x.endsWith('а') || x.endsWith('я')) && x.slice(0, -1) === y) return 0.72;
+    if (x.length >= 2 && y.startsWith(x)) return 0.55 + 0.45 * (x.length / y.length);
+    if (y.length >= 2 && x.startsWith(y)) return 0.55 + 0.45 * (y.length / x.length);
+    const sim = 1 - osaDistance(x, y) / Math.max(x.length, y.length);
+    return sim > 0 ? sim : 0;
+  }
+
+  function nameWords(input) {
+    const m = String(input || '').toLowerCase().replace(/ё/g, 'е').match(/[a-zа-я]+(?:-[a-zа-я]+)?/g);
+    return m || [];
+  }
+
+  /** Насколько введённое похоже на ФИО ученика: 0…1 (с учётом опечаток и перестановок букв). */
+  function nameScore(query, candidate) {
+    const q = nameWords(query);
+    const c = nameWords(candidate);
+    if (!q.length || !c.length) return 0;
+    let best = 0;
+    const used = new Array(c.length).fill(false);
+    const walk = (i, sum) => {
+      if (i === q.length) {
+        if (sum > best) best = sum;
+        return;
+      }
+      walk(i + 1, sum);
+      for (let j = 0; j < c.length; j++) {
+        if (used[j]) continue;
+        const v = wordSimilarity(q[i], c[j]);
+        if (v < 0.5) continue;
+        used[j] = true;
+        walk(i + 1, sum + v);
+        used[j] = false;
+      }
+    };
+    walk(0, 0);
+    return best / q.length;
+  }
+
+  /** ФИО совпадает точно (регистр, ё и порядок слов не важны). */
+  function nameEquals(a, b) {
+    const norm = (v) => nameWords(v).sort().join(' ');
+    return norm(a) !== '' && norm(a) === norm(b);
+  }
+
+  /** Ученик похож на ввод, но написан иначе — показываем «исправлена опечатка». */
+  function fuzzyNote(name) {
+    const typed = ($('#name-input').value || '').trim();
+    if (typed.length < 3) return false;
+    return nameScore(typed, name) < 0.999;
+  }
+
+  /** Мгновенная локальная подсказка из уже известных учеников (без ожидания сервера). */
+  function localSuggestions(q) {
+    const pool = state.knownStudents || [];
+    if (!pool.length) return [];
+    return pool
+      .map((s) => ({ s, sc: nameScore(q, s.name) }))
+      .filter((r) => r.sc >= 0.62)
+      .sort((a, b) => b.sc - a.sc)
+      .slice(0, 6)
+      .map((r) => r.s);
+  }
+
   async function searchStudents(q) {
     if (!q || q.trim().length < 2) return [];
     try {
@@ -408,7 +514,11 @@
     setBusy(true);
     try {
       const data = await api('/api/checkins', { method: 'POST', body: JSON.stringify(payload) });
+      if (data && data.autoMatched) {
+        toast(`Распознано: ${data.student.name} — ${data.student.class}`);
+      }
       handleCheckinSuccess(data);
+      loadKnownStudents();
       await loadToday();
       await loadDates();
     } catch (err) {
@@ -675,7 +785,7 @@
         <div class="avatar">${esc(initials(s.name))}</div>
         <div class="suggestion-main">
           <div class="suggestion-name">${esc(s.name)}</div>
-          <div class="suggestion-class">${esc(s.class)} класс</div>
+          <div class="suggestion-class">${esc(s.class)} класс${fuzzyNote(s.name) ? ' · <span class="suggestion-fix">исправлена опечатка</span>' : ''}</div>
         </div>
         ${s.seenToday ? '<span class="tag-done">Отмечен</span>' : ''}
       </button>`,
@@ -1043,13 +1153,24 @@
         updateSubmitState();
         return;
       }
+      // Мгновенно показываем то, что уже знаем (в том числе с опечатками),
+      // сеть уточняет список через мгновение.
+      const quick = localSuggestions(q);
+      if (quick.length) {
+        state.suggestions = quick;
+        renderSuggestions();
+        // Похожие ФИО ещё не значит «свой»: просьбу указать класс оставляем,
+        // пока ввод не совпал с известным учеником точно.
+        setClassHint(!quick.some((s) => nameEquals(s.name, q)));
+      }
       searchTimer = setTimeout(async () => {
         const items = await searchStudents(q);
         if (nameInput.value !== q) return;
         state.suggestions = items;
         renderSuggestions();
         // Если точного совпадения нет и ввод похож на новое ФИО — подсказываем про класс
-        if (!items.length && q.trim().split(/\s+/).length >= 2) {
+        const exact = items.some((s) => nameEquals(s.name, q));
+        if (!exact && q.trim().split(/\s+/).length >= 2) {
           setClassHint(true);
           $('#class-input').classList.add('is-recommended');
         } else {

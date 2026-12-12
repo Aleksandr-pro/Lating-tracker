@@ -161,9 +161,10 @@ const authHeader = { authorization: `Bearer ${adminToken}` };
 // Правки требуют PIN, он зашит в сборку — 2525
 const editHeader = { 'content-type': 'application/json', 'x-admin-pin': '2525', ...authHeader };
 
-// Логин уже занят этим же запуском — проверяем независимо от лимита аккаунтов
-const dupLogin = await post('/api/auth/register', { login: 'director', name: 'Дубль', password: 'secret123' });
-check('занятый логин отклоняется', dupLogin.status === 409);
+// Логин уже занят — берём тот, под которым только что зарегистрировались (не зависит от лимита аккаунтов)
+const takenLogin = regRes.json?.account?.login || `dir_${suffix}`;
+const dupLogin = await post('/api/auth/register', { login: takenLogin, name: 'Дубль', password: 'secret123' });
+check('занятый логин отклоняется', dupLogin.status === 409, `${dupLogin.status} ${dupLogin.text?.slice(0, 80)}`);
 
 const shortPass = await post('/api/auth/register', { login: `x_${suffix}`, name: 'Короткий', password: '123' });
 check('короткий пароль отклоняется', shortPass.status === 400);

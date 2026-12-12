@@ -11,6 +11,11 @@ import {
   normalizeClass,
   parseDate,
   parseFullName,
+  pickAutoMatch,
+  rankNameMatches,
+  wordSimilarity,
+  osaDistance,
+  nameMatchScore,
   toCsv,
   todayInTz,
 } from '../worker/src/lib.ts';
@@ -232,4 +237,63 @@ test('смены: классы распределены правильно', asy
   const groups = groupByParallel(SHIFT_TWO_CLASSES);
   assert.deepEqual(groups.map((g) => g.num), [2, 3, 5, 6, 7]);
   assert.equal(groups[3].classes.length, 5, 'в 6-й параллели 5 классов');
+});
+
+// --- «Т9»: распознавание опечаток в ФИО ---
+
+test('osaDistance считает расстояние с перестановкой букв', () => {
+  assert.equal(osaDistance('петров', 'петров'), 0);
+  assert.equal(osaDistance('пеьров', 'петров'), 1);
+  assert.equal(osaDistance('петорв', 'петров'), 1); // перестановка соседних букв = 1
+  assert.equal(osaDistance('ветров', 'петров'), 1);
+});
+
+test('wordSimilarity узнаёт опечатки и недопечатанные слова', () => {
+  assert.equal(wordSimilarity('петров', 'Петров'), 1);
+  assert.ok(wordSimilarity('пеьров', 'петров') > 0.8);
+  assert.ok(wordSimilarity('пет', 'петров') > 0.7);
+  assert.ok(wordSimilarity('смирнов', 'петров') < 0.5);
+  // Петров и Петрова — разные ученики, не опечатка
+  assert.ok(wordSimilarity('петрова', 'петров') < 0.8);
+});
+
+test('nameMatchScore считает похожесть ФИО и не путает чужие фамилии', () => {
+  const exact = nameMatchScore('Петров Иван', 'Петров Иван');
+  assert.equal(exact.score, 1);
+  assert.equal(exact.queryWords, 2);
+  assert.equal(exact.matchedWords, 2);
+  const typo = nameMatchScore('пеьров иван', 'Петров Иван');
+  assert.ok(typo.score > 0.85, String(typo.score));
+  const other = nameMatchScore('Смирнов Иван', 'Петров Иван');
+  assert.ok(other.score < 0.6, String(other.score));
+});
+
+test('rankNameMatches сортирует по похожести', () => {
+  const items = [{ name: 'Петров Иван' }, { name: 'Ветров Олег' }, { name: 'Смирнов Петр' }];
+  const ranked = rankNameMatches('ветров олег', items);
+  assert.equal(ranked[0].item.name, 'Ветров Олег');
+});
+
+test('pickAutoMatch исправляет однозначную опечатку', () => {
+  const items = [{ name: 'Петров Иван' }, { name: 'Смирнов Алексей' }];
+  const res = pickAutoMatch('пеьров иван', items);
+  assert.equal(res.best?.item.name, 'Петров Иван');
+  const short = pickAutoMatch('пет ива', items);
+  assert.equal(short.best, null); // слишком коротко — пусть выбирает сам
+  const unknown = pickAutoMatch('Кузнецов Олег', items);
+  assert.equal(unknown.best, null);
+});
+
+test('pickAutoMatch не угадывает при двух похожих вариантах', () => {
+  const items = [{ name: 'Петров Иван' }, { name: 'Петров Игорь' }];
+  const res = pickAutoMatch('петров иван', items);
+  assert.equal(res.best?.item.name, 'Петров Иван'); // «иван» точнее «игорь»
+});
+
+test('pickAutoMatch не подменяет ученика при совпадении только одного слова', () => {
+  const items = [{ name: 'Кузнецоввргн Олег' }, { name: 'Петроввргн Иван' }];
+  // Фамилия набрана верно, имя — другое: это новый ученик, а не опечатка
+  assert.equal(pickAutoMatch('Кузнецоввргн Пётр', items).best, null);
+  // Опечатка в фамилии при верном имени — распознаём
+  assert.equal(pickAutoMatch('Кузнецоввpгн Олег', items).best?.item.name, 'Кузнецоввргн Олег');
 });

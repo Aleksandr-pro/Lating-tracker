@@ -17,6 +17,8 @@ import {
   monthBounds,
   nameKey,
   normalizeClass,
+  nameMatchScore,
+  pickAutoMatch,
   parseDate,
   parseFullName,
   toCsvFile,
@@ -246,6 +248,49 @@ type StudentHitRaw = Omit<StudentHit, 'seenToday'> & { seenToday: number };
 
 async function searchStudents(env: Env, query: string, limit = 12): Promise<StudentHit[]> {
   const date = todayInTz(tz(env));
+  const exact = await searchStudentsExact(env, query, date, limit);
+  // «Т9»: если точное совпадение ничего не дало (или дало мало), ищем с опечатками
+  if (exact.length >= limit) return exact;
+  const fuzzy = await searchStudentsFuzzy(env, query, date, exact, limit);
+  return fuzzy;
+}
+
+/** Кандидаты для нечёткого поиска: все ученики (в школе их сотни — это дешево) + отметка за сегодня. */
+async function searchStudentsFuzzy(
+  env: Env,
+  query: string,
+  date: string,
+  already: StudentHit[],
+  limit: number,
+): Promise<StudentHit[]> {
+  if (formatLike(query).length < 2) return already;
+  const stmt = env.db.prepare(
+    `SELECT s.id, s.name, s.class, s.last_seen_at AS lastSeenAt,
+            EXISTS(
+              SELECT 1 FROM checkins c
+               WHERE c.student_id = s.id AND c.local_date = ? AND c.voided = 0
+            ) AS seenToday
+       FROM students s
+      ORDER BY s.last_seen_at DESC NULLS LAST, s.name
+      LIMIT 4000`,
+  ).bind(date);
+  const res = await stmt.all<StudentHitRaw>();
+  const all = (res.results ?? []).map((r) => ({ ...r, seenToday: Boolean(r.seenToday) }));
+  const seen = new Set(already.map((s) => s.id));
+  const ranked = all
+    .filter((s) => !seen.has(s.id))
+    .map((s) => ({ s, m: nameMatchScore(query, s.name) }))
+    .filter((r) => r.m.score >= 0.62 && r.m.matchedWords > 0)
+    .sort((a, b) => b.m.score - a.m.score);
+  const out = [...already];
+  for (const r of ranked) {
+    if (out.length >= limit) break;
+    out.push(r.s);
+  }
+  return out;
+}
+
+async function searchStudentsExact(env: Env, query: string, date: string, limit: number): Promise<StudentHit[]> {
   // Каждое слово ищем отдельно: «иванов иван», «ИВАН иванов», «ива» — всё сработает.
   const words = nameKey(query)
     .split(' ')
@@ -269,6 +314,18 @@ async function searchStudents(env: Env, query: string, limit = 12): Promise<Stud
   ).bind(...binds);
   const res = await stmt.all<StudentHitRaw>();
   return (res.results ?? []).map((r) => ({ ...r, seenToday: Boolean(r.seenToday) }));
+}
+
+/** Ищет однозначное «исправление опечатки» в ФИО по всей базе учеников. */
+async function findAutoMatch(env: Env, query: string): Promise<StudentRow | null> {
+  if (formatLike(query).length < 5) return null;
+  const res = await env.db
+    .prepare('SELECT id, name, class, created_at, last_seen_at FROM students ORDER BY last_seen_at DESC NULLS LAST LIMIT 4000')
+    .all<StudentRow>();
+  const candidates = res.results ?? [];
+  if (!candidates.length) return null;
+  const { best } = pickAutoMatch(query, candidates);
+  return best ? best.item : null;
 }
 
 function formatLike(query: string): string {
@@ -424,6 +481,20 @@ async function handleCheckin(env: Env, request: Request): Promise<Response> {
     .bind(parsed.key)
     .first<StudentRow>();
   let isNew = false;
+  let guessed = false;
+
+  // «Т9»: похоже, ученик уже есть, но ФИО набрано с опечаткой («Пеьров» вместо «Петров»)
+  if (!student) {
+    const auto = await findAutoMatch(env, body.name || '');
+    if (auto) {
+      student = auto;
+      guessed = true;
+      if (body.class && isValidClass(normalizeClass(body.class)) && normalizeClass(body.class) !== student.class) {
+        await env.db.prepare('UPDATE students SET class = ? WHERE id = ?').bind(normalizeClass(body.class), student.id).run();
+        student = { ...student, class: normalizeClass(body.class) };
+      }
+    }
+  }
 
   if (!student) {
     const cls = normalizeClass(body.class || '');
@@ -530,6 +601,7 @@ async function handleCheckin(env: Env, request: Request): Promise<Response> {
     ok: true,
     isNew,
     alreadyMarked,
+    autoMatched: guessed,
     student: { id: student.id, name: student.name, class: student.class },
     checkin: checkinRow
       ? {
@@ -836,7 +908,10 @@ async function handleAdminHistory(env: Env, request: Request, url: URL): Promise
       : rows;
 
   const q = nameKey(search);
-  const searched = q ? filtered.filter((r) => nameKey(r.name).includes(q)) : filtered;
+  // Поиск директора тоже понимает опечатки: «пеьров» найдёт «Петров»
+  const matchesSearch = (name: string) =>
+    !q || nameKey(name).includes(q) || (search.length >= 3 && nameMatchScore(search, name).score >= 0.78);
+  const searched = filtered.filter((r) => matchesSearch(r.name));
   const summary = buildSummary(searched, from, to, selectedDate);
 
   // Удалённые записи за период — директор может посмотреть и восстановить
@@ -844,7 +919,7 @@ async function handleAdminHistory(env: Env, request: Request, url: URL): Promise
   const deleted = voidedRows
     .filter((r) => !searched.some((s2) => s2.id === r.id))
     .filter((r) => (grade && !classFilter ? r.class.replace(/[А-ЯЁ]/g, '') === String(Number(grade)) : true))
-    .filter((r) => (q ? nameKey(r.name).includes(q) : true))
+    .filter((r) => matchesSearch(r.name))
     .slice(0, 100);
 
   // Какие классы вообще есть в базе — чтобы фильтр показывал реальные буквы
@@ -1131,6 +1206,13 @@ async function route(request: Request, env: Env, url: URL, path: string): Promis
       if (q.trim().length < 2) return json({ ok: true, students: [] });
       return json({ ok: true, students: await searchStudents(env, q) });
     }
+  }
+  // Словарь для «Т9» на телефоне: все известные ученики, чтобы подсказки были мгновенными
+  if (path === '/api/students/known' && method === 'GET') {
+    const res = await env.db
+      .prepare('SELECT id, name, class FROM students ORDER BY last_seen_at DESC NULLS LAST, name LIMIT 4000')
+      .all<{ id: number; name: string; class: string }>();
+    return json({ ok: true, students: res.results ?? [] });
   }
   const studentMatch = /^\/api\/students\/(\d+)$/.exec(path);
   if (studentMatch) {

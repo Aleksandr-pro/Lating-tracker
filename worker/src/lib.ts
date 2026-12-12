@@ -197,6 +197,160 @@ export function parseFullName(input: string): {
 }
 
 // ---------------------------------------------------------------------------
+// «Т9» для ФИО: поиск и распознавание опечаток
+// ---------------------------------------------------------------------------
+
+/** Расстояние Дамерау—Левенштейна (с перестановкой соседних букв).
+ *  «пеьров» ↔ «петров» = 1, «иван» ↔ «иван» = 0. */
+export function osaDistance(a: string, b: string): number {
+  const s = (a || '').toLowerCase();
+  const t = (b || '').toLowerCase();
+  const n = s.length;
+  const m = t.length;
+  if (!n) return m;
+  if (!m) return n;
+  const d: number[][] = Array.from({ length: n + 1 }, () => new Array<number>(m + 1).fill(0));
+  for (let i = 0; i <= n; i++) d[i][0] = i;
+  for (let j = 0; j <= m; j++) d[0][j] = j;
+  for (let i = 1; i <= n; i++) {
+    for (let j = 1; j <= m; j++) {
+      const cost = s[i - 1] === t[j - 1] ? 0 : 1;
+      let v = Math.min(d[i - 1][j] + 1, d[i][j - 1] + 1, d[i - 1][j - 1] + cost);
+      if (i > 1 && j > 1 && s[i - 1] === t[j - 2] && s[i - 2] === t[j - 1]) {
+        v = Math.min(v, d[i - 2][j - 2] + 1);
+      }
+      d[i][j] = v;
+    }
+  }
+  return d[n][m];
+}
+
+/** Слова ФИО в нижнем регистре, без ё. */
+function nameWords(input: string): string[] {
+  const m = (input || '').toLowerCase().replace(/ё/g, 'е').match(/[a-zа-я]+(?:-[a-zа-я]+)?/g);
+  return m ? m : [];
+}
+
+/**
+ * Похожесть одного слова: 1 — точно, ~0.83 — одна опечатка, ~0.75 — недопечатанное слово.
+ * «пет» → «петров» = 0.775 (подсказка), «пеьров» → «петров» = 0.833.
+ */
+export function wordSimilarity(a: string, b: string): number {
+  const x = (a || '').toLowerCase().replace(/ё/g, 'е');
+  const y = (b || '').toLowerCase().replace(/ё/g, 'е');
+  if (!x || !y) return 0;
+  if (x === y) return 1;
+  // Разница только в родовом окончании (Петров / Петрова) — это разные ученики, не опечатка
+  if (y.length - x.length === 1 && (y.endsWith('а') || y.endsWith('я')) && y.slice(0, -1) === x) return 0.72;
+  if (x.length - y.length === 1 && (x.endsWith('а') || x.endsWith('я')) && x.slice(0, -1) === y) return 0.72;
+  // Недопечатанное слово (поиск по началу)
+  if (x.length >= 2 && y.startsWith(x)) return 0.55 + 0.45 * (x.length / y.length);
+  if (y.length >= 2 && x.startsWith(y)) return 0.55 + 0.45 * (y.length / x.length);
+  const max = Math.max(x.length, y.length);
+  const dist = osaDistance(x, y);
+  const sim = 1 - dist / max;
+  return sim > 0 ? sim : 0;
+}
+
+export interface NameMatch {
+  /** Средняя похожесть слов запроса, 0…1 */
+  score: number;
+  /** Длина самого короткого слова запроса: короткие слова не годится принимать автоматически */
+  shortestWord: number;
+  /** Сколько слов запроса вообще нашлось */
+  matchedWords: number;
+  /** Число слов в запросе */
+  queryWords: number;
+  /** Худшее совпадение среди найденных слов: одно точное слово не должно маскировать опечатку в другом */
+  minWord: number;
+}
+
+/**
+ * Насколько запрос похож на ФИО: каждое слово запроса сопоставляется со словами
+ * имени (порядок не важен, лишнее отчество не мешает).
+ */
+export function nameMatchScore(query: string, candidate: string): NameMatch {
+  const q = nameWords(query);
+  const c = nameWords(candidate);
+  if (!q.length || !c.length) return { score: 0, shortestWord: 0, matchedWords: 0, queryWords: q.length, minWord: 0 };
+  const sims: number[][] = q.map((qw) => c.map((cw) => wordSimilarity(qw, cw)));
+  const used = new Array(c.length).fill(false);
+  let best = 0;
+  let matched = 0;
+  let worst = 1;
+  const walk = (i: number, sum: number, cnt: number, minWord: number) => {
+    if (i === q.length) {
+      if (sum > best) {
+        best = sum;
+        matched = cnt;
+        worst = cnt ? minWord : 0;
+      }
+      return;
+    }
+    // слово запроса может не найтись вовсе
+    walk(i + 1, sum, cnt, minWord);
+    for (let j = 0; j < c.length; j++) {
+      if (used[j]) continue;
+      const v = sims[i][j];
+      if (v < 0.5) continue;
+      used[j] = true;
+      walk(i + 1, sum + v, cnt + 1, cnt ? Math.min(minWord, v) : v);
+      used[j] = false;
+    }
+  };
+  walk(0, 0, 0, 1);
+  const shortestWord = q.reduce((min, w) => Math.min(min, w.length), 99);
+  return { score: best / q.length, shortestWord, matchedWords: matched, queryWords: q.length, minWord: worst };
+}
+
+export interface RankedMatch<T> {
+  item: T;
+  match: NameMatch;
+}
+
+/** Ранжирует список учеников по похожести на запрос (для подсказок и распознавания опечаток). */
+export function rankNameMatches<T extends { name: string }>(
+  query: string,
+  items: T[],
+  limit = 12,
+): RankedMatch<T>[] {
+  return items
+    .map((item) => ({ item, match: nameMatchScore(query, item.name) }))
+    .filter((r) => r.match.score >= 0.5 && r.match.matchedWords >= (r.match.queryWords > 1 ? r.match.queryWords : 1))
+    .sort((a, b) => b.match.score - a.match.score)
+    .slice(0, limit);
+}
+
+/** Порог, при котором опечатку можно исправить автоматически, без вопросов. */
+export const AUTO_MATCH_SCORE = 0.82;
+/** Слова короче не принимаем автоматически: «пет ива» — слишком мало букв. */
+export const AUTO_MATCH_MIN_WORD = 4;
+/** Насколько лучший вариант должен отрываться от второго, чтобы не было двусмысленности. */
+export const AUTO_MATCH_GAP = 0.04;
+/** Худшее слово тоже должно совпасть: «Кузнецов Пётр» ≠ «Кузнецоввргн Олег» */
+export const AUTO_MATCH_MIN_WORD_SCORE = 0.8;
+
+/**
+ * Ищет однозначное исправление опечатки. Возвращает ученика, только если он
+ * явно лучше всех остальных; иначе — список вариантов (нужно спросить ученика).
+ */
+export function pickAutoMatch<T extends { name: string }>(
+  query: string,
+  items: T[],
+): { best: RankedMatch<T> | null; rivals: RankedMatch<T>[] } {
+  const ranked = rankNameMatches(query, items, 6);
+  if (!ranked.length) return { best: null, rivals: [] };
+  const [first, second] = ranked;
+  const strict =
+    first.match.score >= AUTO_MATCH_SCORE &&
+    first.match.minWord >= AUTO_MATCH_MIN_WORD_SCORE &&
+    first.match.shortestWord >= AUTO_MATCH_MIN_WORD &&
+    first.match.matchedWords === first.match.queryWords &&
+    (!second || first.match.score - second.match.score >= AUTO_MATCH_GAP);
+  return strict ? { best: first, rivals: ranked.slice(1) } : { best: null, rivals: ranked };
+}
+
+// ---------------------------------------------------------------------------
 // Время
 // ---------------------------------------------------------------------------
 
