@@ -29,6 +29,7 @@
     q: '',
     data: null,
     editing: null,
+    pin: '', // PIN живёт в памяти, на диск не пишется
   };
 
   const $ = (sel, root = document) => root.querySelector(sel);
@@ -46,17 +47,45 @@
   async function api(path, options = {}) {
     const url = apiUrl(path);
     if (!url) throw new Error('Адрес сервера не зашит в сборку');
-    const headers = { ...(options.headers || {}) };
-    if (state.token) headers.authorization = 'Bearer ' + state.token;
-    if (options.body && !headers['content-type']) headers['content-type'] = 'application/json';
-    const res = await fetch(url, { ...options, headers });
-    const text = await res.text();
-    let data = null;
-    try {
-      data = text ? JSON.parse(text) : null;
-    } catch {
-      data = { raw: text };
+
+    const send = async (pin) => {
+      const headers = { ...(options.headers || {}) };
+      if (state.token) headers.authorization = 'Bearer ' + state.token;
+      if (pin) headers['x-admin-pin'] = pin;
+      if (options.body && !headers['content-type']) headers['content-type'] = 'application/json';
+      const res = await fetch(url, { ...options, headers });
+      const text = await res.text();
+      let data = null;
+      try {
+        data = text ? JSON.parse(text) : null;
+      } catch {
+        data = { raw: text };
+      }
+      return { res, data };
+    };
+
+    let { res, data } = await send(state.pin);
+
+    // Сервер требует PIN — показываем окно и повторяем действие
+    if (!res.ok && res.status === 401 && data && data.code === 'PIN_REQUIRED') {
+      if (state.pin) state.pin = '';
+      const pin = await askPin(data.error);
+      if (!pin) {
+        const err = new Error('Действие отменено: нужен PIN');
+        err.cancelled = true;
+        throw err;
+      }
+      state.pin = pin;
+      ({ res, data } = await send(pin));
+      if (!res.ok && res.status === 401 && data && data.code === 'PIN_REQUIRED') {
+        state.pin = '';
+        const err = new Error('Неверный PIN');
+        err.status = 401;
+        err.data = data;
+        throw err;
+      }
     }
+
     if (!res.ok) {
       const err = new Error((data && data.error) || `Ошибка ${res.status}`);
       err.status = res.status;
@@ -67,6 +96,62 @@
       throw err;
     }
     return data;
+  }
+
+  // ---------------------------------------------------------------- PIN
+
+  let pinResolver = null;
+  let pinValue = '';
+
+  function askPin(hint) {
+    return new Promise((resolve) => {
+      pinResolver = resolve;
+      pinValue = '';
+      $('#pin-hint').textContent = hint || 'PIN нужен, чтобы изменять и удалять записи.';
+      $('#pin-error').hidden = true;
+      $('#pin-dots').classList.remove('is-error', 'is-shake');
+      renderPinDots();
+      $('#pin-modal').hidden = false;
+    });
+  }
+
+  function renderPinDots() {
+    $$('#pin-dots span').forEach((dot, i) => dot.classList.toggle('is-filled', i < pinValue.length));
+  }
+
+  function closePin(result) {
+    const resolve = pinResolver;
+    pinResolver = null;
+    pinValue = '';
+    $('#pin-modal').hidden = true;
+    if (resolve) resolve(result);
+  }
+
+  function pinPress(key) {
+    if (!pinResolver) return;
+    if (key === 'clear') {
+      pinValue = '';
+      renderPinDots();
+      return;
+    }
+    if (key === 'back') {
+      pinValue = pinValue.slice(0, -1);
+      renderPinDots();
+      return;
+    }
+    if (!/^\d$/.test(key) || pinValue.length >= 4) return;
+    pinValue += key;
+    $('#pin-error').hidden = true;
+    $('#pin-dots').classList.remove('is-error');
+    renderPinDots();
+    if (pinValue.length === 4) {
+      const value = pinValue;
+      const resolve = pinResolver;
+      pinResolver = null;
+      pinValue = '';
+      $('#pin-modal').hidden = true;
+      if (resolve) resolve(value);
+    }
   }
 
   let toastTimer = 0;
@@ -183,6 +268,7 @@
   function logout(silent = false) {
     const token = state.token;
     state.token = '';
+    state.pin = '';
     state.account = null;
     localStorage.removeItem(TOKEN_KEY);
     if (token) {
@@ -475,7 +561,7 @@
       toast('Запись обновлена', 'success');
       await refresh();
     } catch (err) {
-      setAuthError('#edit-error', err.message);
+      if (!err.cancelled) setAuthError('#edit-error', err.message);
     } finally {
       btn.disabled = false;
     }
@@ -488,7 +574,7 @@
       toast('Запись удалена', 'success');
       await refresh();
     } catch (err) {
-      toast(err.message, 'error');
+      if (!err.cancelled) toast(err.message, 'error');
     }
   }
 
@@ -498,7 +584,7 @@
       toast('Запись восстановлена', 'success');
       await refresh();
     } catch (err) {
-      toast(err.message, 'error');
+      if (!err.cancelled) toast(err.message, 'error');
     }
   }
 
@@ -651,7 +737,26 @@
       renderEditLetters(Number(e.target.value), $('#edit-letter').value);
     });
     $$('#edit-modal [data-close]').forEach((el) => el.addEventListener('click', closeEdit));
+
+    // PIN: кнопки, физическая клавиатура и закрытие = отмена
+    $('#pin-pad').addEventListener('click', (e) => {
+      const btn = e.target.closest('.pin-key');
+      if (btn) pinPress(btn.dataset.pin);
+    });
+    $$('#pin-modal [data-pin-close]').forEach((el) => el.addEventListener('click', () => closePin('')));
     document.addEventListener('keydown', (e) => {
+      if (!$('#pin-modal').hidden && pinResolver) {
+        if (/^\d$/.test(e.key)) {
+          e.preventDefault();
+          pinPress(e.key);
+        } else if (e.key === 'Backspace') {
+          e.preventDefault();
+          pinPress('back');
+        } else if (e.key === 'Escape') {
+          closePin('');
+        }
+        return;
+      }
       if (e.key === 'Escape' && !$('#edit-modal').hidden) closeEdit();
     });
   }

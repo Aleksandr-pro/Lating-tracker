@@ -267,6 +267,42 @@
       </div>
     </div>
 
+    <!-- Ввод PIN для правок и отмены -->
+    <div class="sheet" id="pin-sheet" hidden>
+      <div class="sheet-backdrop" data-close></div>
+      <div class="sheet-body" role="dialog" aria-modal="true" aria-labelledby="pin-title">
+        <div class="sheet-head">
+          <h2 id="pin-title">Введите PIN</h2>
+          <button class="icon-btn" data-close aria-label="Закрыть">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"/></svg>
+          </button>
+        </div>
+        <div class="sheet-content">
+          <p class="hint" id="pin-hint">PIN нужен для изменения и отмены отметок.</p>
+          <div class="pin-dots" id="pin-dots" aria-label="Введено цифр">
+            <span></span><span></span><span></span><span></span>
+          </div>
+          <div class="pin-pad" id="pin-pad">
+            <button class="pin-key" data-pin="1">1</button>
+            <button class="pin-key" data-pin="2">2</button>
+            <button class="pin-key" data-pin="3">3</button>
+            <button class="pin-key" data-pin="4">4</button>
+            <button class="pin-key" data-pin="5">5</button>
+            <button class="pin-key" data-pin="6">6</button>
+            <button class="pin-key" data-pin="7">7</button>
+            <button class="pin-key" data-pin="8">8</button>
+            <button class="pin-key" data-pin="9">9</button>
+            <button class="pin-key pin-key-fn" data-pin="clear">C</button>
+            <button class="pin-key" data-pin="0">0</button>
+            <button class="pin-key pin-key-fn" data-pin="back" aria-label="Стереть">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M21 5H9l-6 7 6 7h12a1 1 0 0 0 1-1V6a1 1 0 0 0-1-1z"/><path d="M17 9l-4 6M13 9l4 6"/></svg>
+            </button>
+          </div>
+          <p class="form-error center" id="pin-error" hidden></p>
+        </div>
+      </div>
+    </div>
+
     <!-- Карточка ученика -->
     <div class="sheet" id="student-sheet" hidden>
       <div class="sheet-backdrop" data-close></div>

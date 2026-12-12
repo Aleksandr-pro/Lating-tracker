@@ -140,24 +140,49 @@ function nowIso(): string {
   return new Date().toISOString();
 }
 
-/** Проверка PIN администратора, если он задан в настройках воркера. */
+/** PIN проекта по умолчанию — зашит в сборку, менять в панели не нужно. */
+const DEFAULT_ADMIN_PIN = '2525';
+
+function adminPin(env: Env): string {
+  return (env.ADMIN_PIN || '').trim() || DEFAULT_ADMIN_PIN;
+}
+
+/** Проверка PIN: заголовок x-admin-pin или параметр ?pin= (для CSV). */
 function isAdmin(env: Env, request: Request): boolean {
-  const pin = (env.ADMIN_PIN || '').trim();
-  if (!pin) return true; // PIN не задан — режим без пароля
-  const header = request.headers.get('x-admin-pin') || '';
-  const url = new URL(request.url);
-  return header === pin || url.searchParams.get('pin') === pin;
+  const pin = adminPin(env);
+  const header = (request.headers.get('x-admin-pin') || '').trim();
+  let queryPin = '';
+  try {
+    queryPin = (new URL(request.url).searchParams.get('pin') || '').trim();
+  } catch {
+    queryPin = '';
+  }
+  return header === pin || queryPin === pin;
 }
 
 /**
- * Разрешены ли отмена отметок и правки: сначала смотрим настройку школы
- * (включается в приложении), затем — задан ли PIN администратора.
+ * Разрешены ли отмена отметок и правки: сначала настройка школы
+ * (переключатель в приложении), затем — PIN.
  */
 async function canEdit(env: Env, request: Request): Promise<boolean> {
   const settings = await getSettings(env.db);
-  const allowed = settings?.allow_edits === null || settings?.allow_edits === undefined ? true : Boolean(settings.allow_edits);
+  const allowed =
+    settings?.allow_edits === null || settings?.allow_edits === undefined ? true : Boolean(settings.allow_edits);
   if (!allowed) return false;
   return isAdmin(env, request);
+}
+
+/**
+ * Ответ на попытку правки без PIN: код PIN_REQUIRED читает интерфейс,
+ * чтобы показать окно ввода PIN вместо простой ошибки.
+ */
+async function editsDisabled(env: Env): Promise<boolean> {
+  const settings = await getSettings(env.db);
+  return settings?.allow_edits === null || settings?.allow_edits === undefined ? false : !settings.allow_edits;
+}
+
+function pinRequired(label = 'Для изменения данных введите PIN') {
+  return json({ ok: false, code: 'PIN_REQUIRED', error: label }, 401);
 }
 
 interface SettingsRow {
@@ -194,7 +219,8 @@ async function handleConfig(env: Env): Promise<Response> {
     localTime: local.time,
     lessonStart: settings?.lesson_start ?? null,
     lateAfterMin: settings?.late_after_min ?? null,
-    adminPinRequired: Boolean((env.ADMIN_PIN || '').trim()),
+    // PIN требуется для правок; сам код в приложение не передаётся
+    adminPinRequired: true,
     editsAllowed: settings?.allow_edits === null || settings?.allow_edits === undefined ? true : Boolean(settings.allow_edits),
   });
 }
@@ -293,7 +319,7 @@ function toResponseRows(rows: CheckinReportRow[]): CheckinResponseRow[] {
   }));
 }
 
-async function handleReport(env: Env, url: URL): Promise<Response> {
+async function handleReport(env: Env, request: Request, url: URL): Promise<Response> {
   const tzName = tz(env);
   const today = todayInTz(tzName);
   const date = parseDate(url.searchParams.get('date'));
@@ -332,9 +358,11 @@ async function handleReport(env: Env, url: URL): Promise<Response> {
 
   const format = url.searchParams.get('format');
   if (format === 'csv') {
-    if (!(await canEdit(env, url as unknown as Request))) {
-      return badRequest('Правки отключены в настройках школы', 403);
-    }
+    const settings = await getSettings(env.db);
+    const allowed =
+      settings?.allow_edits === null || settings?.allow_edits === undefined ? true : Boolean(settings.allow_edits);
+    if (!allowed) return badRequest('Правки отключены в настройках школы', 403);
+    if (!isAdmin(env, request)) return pinRequired('Для выгрузки введите PIN');
     return csvResponse(rows, label, env);
   }
 
@@ -504,7 +532,7 @@ async function handleDates(env: Env): Promise<Response> {
 
 /** Сохранение настроек школы: название, начало уроков, разрешение правок. */
 async function handleUpdateSettings(env: Env, request: Request): Promise<Response> {
-  if (!isAdmin(env, request)) return badRequest('Требуется PIN администратора', 401);
+  if (!isAdmin(env, request)) return pinRequired();
   let body: { schoolName?: string; lessonStart?: string | null; lateAfterMin?: number | null; editsAllowed?: boolean };
   try {
     body = (await request.json()) as typeof body;
@@ -552,7 +580,9 @@ async function handleUpdateSettings(env: Env, request: Request): Promise<Respons
 }
 
 async function handleVoid(env: Env, request: Request, id: number): Promise<Response> {
-  if (!(await canEdit(env, request))) return badRequest('Правки отключены в настройках школы', 403);
+  if (!(await canEdit(env, request))) {
+    return (await editsDisabled(env)) ? badRequest('Правки отключены в настройках школы', 403) : pinRequired('Для отмены отметки введите PIN');
+  }
   let reason: string | null = null;
   try {
     const body = (await request.clone().json()) as { reason?: string };
@@ -565,7 +595,9 @@ async function handleVoid(env: Env, request: Request, id: number): Promise<Respo
 }
 
 async function handleUpdateStudent(env: Env, request: Request, id: number): Promise<Response> {
-  if (!(await canEdit(env, request))) return badRequest('Правки отключены в настройках школы', 403);
+  if (!(await canEdit(env, request))) {
+    return (await editsDisabled(env)) ? badRequest('Правки отключены в настройках школы', 403) : pinRequired();
+  }
   const body = (await request.json().catch(() => ({}))) as { class?: string; name?: string };
   const updates: string[] = [];
   const binds: (string | number)[] = [];
@@ -592,12 +624,12 @@ async function handleStudent(env: Env, id: number): Promise<Response> {
     .first<StudentRow>();
   if (!student) return badRequest('Ученик не найден', 404);
   const res = await env.db.prepare(
-    `SELECT local_date AS date, local_time AS time, checked_at AS checkedAt, late_minutes AS lateMinutes
+    `SELECT id, local_date AS date, local_time AS time, checked_at AS checkedAt, late_minutes AS lateMinutes
        FROM checkins WHERE student_id = ? AND voided = 0
       ORDER BY checked_at DESC LIMIT 60`,
   )
     .bind(id)
-    .all<{ date: string; time: string; checkedAt: string; lateMinutes: number | null }>();
+    .all<{ id: number; date: string; time: string; checkedAt: string; lateMinutes: number | null }>();
   return json({ ok: true, student, checkins: res.results ?? [] });
 }
 
@@ -827,6 +859,7 @@ async function handleAdminHistory(env: Env, request: Request, url: URL): Promise
 async function handleUpdateCheckin(env: Env, request: Request, id: number): Promise<Response> {
   const account = await currentAccount(env, request);
   if (!account) return json({ ok: false, error: 'Требуется вход', code: 'UNAUTHORIZED' }, 401);
+  if (!isAdmin(env, request)) return pinRequired('Для изменения записи введите PIN');
 
   let body: { date?: string; time?: string; class?: string };
   try {
@@ -925,6 +958,7 @@ async function handleUpdateCheckin(env: Env, request: Request, id: number): Prom
 async function handleAdminDeleteCheckin(env: Env, request: Request, id: number): Promise<Response> {
   const account = await currentAccount(env, request);
   if (!account) return json({ ok: false, error: 'Требуется вход', code: 'UNAUTHORIZED' }, 401);
+  if (!isAdmin(env, request)) return pinRequired('Для удаления записи введите PIN');
 
   let reason: string | null = null;
   try {
@@ -958,6 +992,7 @@ async function handleAdminDeleteCheckin(env: Env, request: Request, id: number):
 async function handleAdminRestoreCheckin(env: Env, request: Request, id: number): Promise<Response> {
   const account = await currentAccount(env, request);
   if (!account) return json({ ok: false, error: 'Требуется вход', code: 'UNAUTHORIZED' }, 401);
+  if (!isAdmin(env, request)) return pinRequired('Для восстановления записи введите PIN');
   await env.db.prepare('UPDATE checkins SET voided = 0, void_reason = NULL WHERE id = ?').bind(id).run();
   await writeAudit(env.db, account, 'checkin.restore', `#${id}`);
   return json({ ok: true });
@@ -967,6 +1002,7 @@ async function handleAdminRestoreCheckin(env: Env, request: Request, id: number)
 async function handleAdminUpdateStudent(env: Env, request: Request, id: number): Promise<Response> {
   const account = await currentAccount(env, request);
   if (!account) return json({ ok: false, error: 'Требуется вход', code: 'UNAUTHORIZED' }, 401);
+  if (!isAdmin(env, request)) return pinRequired('Для изменения данных ученика введите PIN');
 
   const body = (await request.json().catch(() => ({}))) as { name?: string; class?: string };
   const before = await env.db
@@ -1092,7 +1128,7 @@ async function route(request: Request, env: Env, url: URL, path: string): Promis
     if (method === 'PUT') return handleUpdateSettings(env, request);
   }
 
-  if (path === '/api/report' && method === 'GET') return handleReport(env, url);
+  if (path === '/api/report' && method === 'GET') return handleReport(env, request, url);
   if (path === '/api/dates' && method === 'GET') return handleDates(env);
 
   // --- компьютерная версия: вход директора и завуча ---

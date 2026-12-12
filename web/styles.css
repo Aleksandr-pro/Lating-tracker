@@ -849,3 +849,40 @@ body.edits-disabled .tl-del { display: none !important; }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation-duration: 0.01ms !important; transition-duration: 0.01ms !important; }
 }
+
+/* ---------- Окно ввода PIN ---------- */
+.pin-dots {
+  display: flex; justify-content: center; gap: 14px;
+  margin: 18px 0 20px;
+}
+.pin-dots span {
+  width: 14px; height: 14px; border-radius: 50%;
+  border: 2px solid var(--line); background: transparent;
+  transition: background 0.12s, border-color 0.12s, transform 0.12s;
+}
+.pin-dots span.is-filled { background: var(--primary); border-color: var(--primary); transform: scale(1.1); }
+
+.pin-pad {
+  display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px;
+  max-width: 320px; margin: 0 auto;
+}
+.pin-key {
+  height: 56px; border-radius: 14px; border: 1px solid var(--line);
+  background: var(--surface-2); font-size: 22px; font-weight: 600;
+  cursor: pointer; display: flex; align-items: center; justify-content: center;
+  transition: background 0.12s, border-color 0.12s, transform 0.06s;
+}
+.pin-key:active { transform: scale(0.96); background: var(--primary-soft); border-color: var(--primary); }
+.pin-key svg { width: 22px; height: 22px; }
+.pin-key-fn { font-size: 16px; color: var(--muted); }
+.pin-dots.is-error span { border-color: var(--danger); }
+.pin-dots.is-shake { animation: pin-shake 0.32s; }
+@keyframes pin-shake {
+  0%, 100% { transform: translateX(0); }
+  25% { transform: translateX(-7px); }
+  75% { transform: translateX(7px); }
+}
+.form-error.center { text-align: center; }
+@media (min-width: 900px) {
+  .pin-key { height: 62px; }
+}
