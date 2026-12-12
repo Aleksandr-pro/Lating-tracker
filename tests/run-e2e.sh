@@ -45,6 +45,9 @@ if ! node tests/desktop.smoke.mjs "${BASE}"; then echo "— лог воркер�
 echo "▸ Т9: распознавание опечаток в ФИО"
 if ! node tests/fuzzy.smoke.mjs "${BASE}"; then echo "— лог воркера —"; cat "${LOG}"; exit 1; fi
 
+echo "▸ Раннее распознавание по первым буквам"
+if ! node tests/early.smoke.mjs "${BASE}"; then echo "— лог воркера —"; cat "${LOG}"; exit 1; fi
+
 echo "▸ Смены: классы только текущей смены"
 if ! node tests/shift.smoke.mjs "${BASE}"; then echo "— лог воркера —"; cat "${LOG}"; exit 1; fi
 

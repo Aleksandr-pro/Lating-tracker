@@ -78,8 +78,11 @@ check('повтор не добавляет строку', dup.json.report.rows.
 const search = await req(`/api/students?q=${encodeURIComponent(surname.slice(0, 6))}`);
 check('поиск находит ученика', (search.json.students || []).some((s) => s.name === `${surname} ${firstName}`));
 check('поиск помечает отмеченных сегодня', (search.json.students || []).some((s) => s.seenToday === true));
-const short = await req('/api/students?q=и');
-check('короткий запрос не ищет', (short.json.students || []).length === 0);
+const empty = await req('/api/students?q=');
+check('пустой запрос ничего не ищет', (empty.json.students || []).length === 0);
+// Одна буква тоже работает: ученик распознаётся с первых букв
+const oneLetter = await req(`/api/students?q=${encodeURIComponent(surname.slice(0, 1))}`);
+check('с одной буквы поиск отвечает', oneLetter.status === 200 && Array.isArray(oneLetter.json.students));
 
 // 6. отчёты
 const today = await req('/api/report');
