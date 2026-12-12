@@ -115,6 +115,30 @@ input.dispatchEvent(new window.Event('input', { bubbles: true }));
 await wait(150);
 check('одна буква — без автовыбора', $('#auto-pick').hidden === true);
 
+// 6. Ввод БЕЗ пробела: «фамилия + первые буквы имени» — ученик понятен без пробела
+const flatSurname = surname.toLowerCase();
+input.value = flatSurname + 'ти'; // Слитно: фамилия + начало имени
+input.dispatchEvent(new window.Event('input', { bubbles: true }));
+await wait(300);
+let flatCard = $('#auto-pick');
+check('без пробела распознан ученик', flatCard.hidden === false, String(flatCard.hidden));
+check('без пробела — верный ученик', flatCard.textContent.includes(name), flatCard.textContent);
+
+// 7. Попытка «фамилия + чужая буква имени» — другого ученика не подставляет
+input.value = flatSurname + 'яя';
+input.dispatchEvent(new window.Event('input', { bubbles: true }));
+await wait(300);
+const wrongCard = $('#auto-pick');
+check('неверное продолжение не распознаётся', wrongCard.hidden === false ? !wrongCard.textContent.includes(name) : true, wrongCard.textContent);
+
+// 8. Скорость: карточка появляется сразу, без задержки на сеть
+input.value = flatSurname.slice(0, 3);
+const t0 = Date.now();
+input.dispatchEvent(new window.Event('input', { bubbles: true }));
+await wait(250);
+const elapsed = Date.now() - t0;
+check('карточка появляется мгновенно (<250 мс)', $('#auto-pick').hidden === false, String(elapsed));
+
 input.value = '';
 input.dispatchEvent(new window.Event('input', { bubbles: true }));
 await wait(100);

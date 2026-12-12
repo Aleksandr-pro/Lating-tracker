@@ -18,6 +18,8 @@ import {
   nameKey,
   normalizeClass,
   nameMatchScore,
+  unifiedNameScore,
+  compactNameScore,
   pickAutoMatch,
   parseDate,
   parseFullName,
@@ -255,6 +257,48 @@ async function searchStudents(env: Env, query: string, limit = 12): Promise<Stud
   return fuzzy;
 }
 
+/**
+ * Мгновенный поиск по первым буквам (в том числе без пробела): «оси» → «Осипов Александр»,
+ * «петровв» → «Петров Виктор». Работает по индексу — не зависит от числа учеников.
+ */
+async function searchStudentsPrefix(env: Env, query: string, limit = 12): Promise<StudentHit[]> {
+  const date = todayInTz(tz(env));
+  const flat = query.toLowerCase().replace(/ё/g, 'е').replace(/[^a-zа-я]/g, '');
+  const first = nameKey(query).split(' ').filter(Boolean)[0] || '';
+  const words = nameKey(query).split(' ').filter(Boolean).slice(0, 3);
+  if (!flat && !words.length) return [];
+  const where: string[] = [];
+  const binds: (string | number)[] = [date];
+  if (first) {
+    where.push('s.name_key LIKE ?');
+    binds.push(`${first}%`);
+  }
+  if (flat && flat !== first) {
+    where.push("replace(replace(lower(s.name), 'ё', 'е'), ' ', '') LIKE ?");
+    binds.push(`${flat}%`);
+  }
+  for (const w of words.slice(1)) {
+    where.push('s.name_key LIKE ?');
+    binds.push(`%${w}%`);
+  }
+  binds.push(limit);
+  const res = await env.db
+    .prepare(
+      `SELECT s.id, s.name, s.class, s.last_seen_at AS lastSeenAt,
+              EXISTS(
+                SELECT 1 FROM checkins c
+                 WHERE c.student_id = s.id AND c.local_date = ? AND c.voided = 0
+              ) AS seenToday
+         FROM students s
+        WHERE ${where.join(' OR ')}
+        ORDER BY s.last_seen_at DESC NULLS LAST, s.name
+        LIMIT ?`,
+    )
+    .bind(...binds)
+    .all<StudentHitRaw>();
+  return (res.results ?? []).map((r) => ({ ...r, seenToday: Boolean(r.seenToday) }));
+}
+
 /** Кандидаты для нечёткого поиска: все ученики (в школе их сотни — это дешево) + отметка за сегодня. */
 async function searchStudentsFuzzy(
   env: Env,
@@ -279,9 +323,10 @@ async function searchStudentsFuzzy(
   const seen = new Set(already.map((s) => s.id));
   const ranked = all
     .filter((s) => !seen.has(s.id))
-    .map((s) => ({ s, m: nameMatchScore(query, s.name) }))
-    .filter((r) => r.m.score >= 0.62 && r.m.matchedWords > 0)
-    .sort((a, b) => b.m.score - a.m.score);
+    .map((s) => ({ s, m: nameMatchScore(query, s.name), u: unifiedNameScore(query, s.name) }))
+    // «петрови» без пробела тоже находит «Петров Иван»
+    .filter((r) => (r.m.score >= 0.62 && r.m.matchedWords > 0) || r.u >= 0.86)
+    .sort((a, b) => Math.max(b.m.score, b.u) - Math.max(a.m.score, a.u));
   const out = [...already];
   for (const r of ranked) {
     if (out.length >= limit) break;
@@ -325,7 +370,24 @@ async function findAutoMatch(env: Env, query: string): Promise<StudentRow | null
   const candidates = res.results ?? [];
   if (!candidates.length) return null;
   const { best } = pickAutoMatch(query, candidates);
-  return best ? best.item : null;
+  if (best) return best.item;
+  // Слитный ввод без пробела: «петрови» → «Петров Иван»
+  const compact = candidates
+    .map((s) => ({ s, sc: unifiedNameScore(query, s.name) }))
+    .sort((a, b) => b.sc - a.sc);
+  const first = compact[0];
+  const second = compact[1];
+  const typed = query.replace(/[^a-zа-я]/gi, '').length;
+  if (
+    first &&
+    typed >= 5 &&
+    first.sc >= 0.9 &&
+    compactNameScore(query, first.s.name) >= 0.9 &&
+    (!second || first.sc - second.sc >= 0.04)
+  ) {
+    return first.s;
+  }
+  return null;
 }
 
 function formatLike(query: string): string {
@@ -910,7 +972,7 @@ async function handleAdminHistory(env: Env, request: Request, url: URL): Promise
   const q = nameKey(search);
   // Поиск директора тоже понимает опечатки: «пеьров» найдёт «Петров»
   const matchesSearch = (name: string) =>
-    !q || nameKey(name).includes(q) || (search.length >= 3 && nameMatchScore(search, name).score >= 0.78);
+    !q || nameKey(name).includes(q) || (search.length >= 3 && unifiedNameScore(search, name) >= 0.78);
   const searched = filtered.filter((r) => matchesSearch(r.name));
   const summary = buildSummary(searched, from, to, selectedDate);
 
@@ -1204,6 +1266,9 @@ async function route(request: Request, env: Env, url: URL, path: string): Promis
     if (method === 'GET') {
       const q = url.searchParams.get('q') || '';
       if (q.trim().length < 1) return json({ ok: true, students: [] });
+      // Сначала мгновенный поиск по первым буквам (индекс), затем «Т9» с опечатками
+      const prefix = await searchStudentsPrefix(env, q);
+      if (prefix.length >= 3) return json({ ok: true, students: prefix });
       return json({ ok: true, students: await searchStudents(env, q) });
     }
   }

@@ -231,6 +231,15 @@ function nameWords(input: string): string[] {
   return m ? m : [];
 }
 
+/** Сколько первых букв совпадает. */
+export function commonPrefixLength(a: string, b: string): number {
+  const x = (a || '').toLowerCase().replace(/ё/g, 'е');
+  const y = (b || '').toLowerCase().replace(/ё/g, 'е');
+  let i = 0;
+  while (i < x.length && i < y.length && x[i] === y[i]) i++;
+  return i;
+}
+
 /**
  * Похожесть одного слова: 1 — точно, ~0.83 — одна опечатка, ~0.75 — недопечатанное слово.
  * «пет» → «петров» = 0.775 (подсказка), «пеьров» → «петров» = 0.833.
@@ -240,16 +249,85 @@ export function wordSimilarity(a: string, b: string): number {
   const y = (b || '').toLowerCase().replace(/ё/g, 'е');
   if (!x || !y) return 0;
   if (x === y) return 1;
-  // Разница только в родовом окончании (Петров / Петрова) — это разные ученики, не опечатка
-  if (y.length - x.length === 1 && (y.endsWith('а') || y.endsWith('я')) && y.slice(0, -1) === x) return 0.72;
-  if (x.length - y.length === 1 && (x.endsWith('а') || x.endsWith('я')) && x.slice(0, -1) === y) return 0.72;
-  // Недопечатанное слово (поиск по началу)
-  if (x.length >= 2 && y.startsWith(x)) return 0.55 + 0.45 * (x.length / y.length);
-  if (y.length >= 2 && x.startsWith(y)) return 0.55 + 0.45 * (y.length / x.length);
+  const common = commonPrefixLength(x, y);
+  // Разница только в родовом окончании (Петров / Петрова). Опечатка в самом начале
+  // (Претов) — уже другая фамилия, а не женская форма: тогда идём в общее сравнение.
+  if (
+    y.length - x.length === 1 &&
+    (y.endsWith('а') || y.endsWith('я')) &&
+    y.slice(0, -1) === x &&
+    common >= Math.min(x.length, 3)
+  )
+    return 0.72;
+  if (
+    x.length - y.length === 1 &&
+    (x.endsWith('а') || x.endsWith('я')) &&
+    x.slice(0, -1) === y &&
+    common >= Math.min(y.length, 3)
+  )
+    return 0.72;
+  // Набрано начало слова (префикс). Начало совпало — это вероятный ученик,
+  // но чем больше недопечатано, тем ниже уверенность.
+  if (x.length >= 2 && y.startsWith(x)) return 0.88 + 0.12 * (x.length / y.length);
+  if (y.length >= 2 && x.startsWith(y)) return 0.88 + 0.12 * (y.length / x.length);
   const max = Math.max(x.length, y.length);
   const dist = osaDistance(x, y);
   const sim = 1 - dist / max;
   return sim > 0 ? sim : 0;
+}
+
+/**
+ * «Слитная» похожесть: сравнение без пробелов.
+ * «петрови» и без пробела, и с пробелом («петров и»), и с опечаткой («пеьров иван»)
+ * одинаково указывают на «Петров Иван».
+ */
+export function compactNameScore(query: string, candidate: string): number {
+  const q = (query || '').toLowerCase().replace(/ё/g, 'е').replace(/[^a-zа-я]/g, '');
+  const c = (candidate || '').toLowerCase().replace(/ё/g, 'е').replace(/[^a-zа-я]/g, '');
+  if (!q || !c) return 0;
+  if (c.startsWith(q)) {
+    // Набрано начало ФИО целиком, без пробела: чем больше введено, тем выше уверенность
+    return 0.85 + 0.15 * (q.length / c.length);
+  }
+  const dist = osaDistance(q, c.slice(0, q.length + 1));
+  const sim = 1 - dist / Math.max(1, Math.min(q.length, c.length + 1));
+  return sim > 0 ? sim : 0;
+}
+
+/**
+ * Сравнение без пробелов «по кусочкам»: набранный текст посимвольно покрывает слова ФИО.
+ * «петрови» → «Петров Иван» = 1.0 (Петров + начало «Иван»), а «Петров Виктор» = 0.86.
+ * Так система понимает ученика, даже если пробел ещё не нажат.
+ */
+export function segmentedScore(query: string, candidate: string): number {
+  const t = (query || '').toLowerCase().replace(/ё/g, 'е').replace(/[^a-zа-я]/g, '');
+  const words = nameWords(candidate);
+  if (!t || !words.length || t.length < 3) return 0;
+  let best = 0;
+  // Порядок слов может быть любой: «Петров Иван» и «Иван Петров»
+  for (const seq of [words, [...words].reverse()]) {
+    for (let start = 0; start < seq.length; start++) {
+      let pos = 0;
+      for (let wi = start; wi < seq.length && pos < t.length; wi++) {
+        const w = seq[wi];
+        let k = 0;
+        while (k < w.length && pos + k < t.length && w[k] === t[pos + k]) k++;
+        if (k === 0) break;
+        pos += k;
+        if (k < w.length) break; // слово не дописано — конец сравнения
+      }
+      if (pos > best) best = pos;
+    }
+  }
+  return best / t.length;
+}
+
+/**
+ * Единая оценка «насколько ввод похож на ученика»: слова, слитный ввод и покрытие
+ * без пробела. Возвращает лучшее из трёх.
+ */
+export function unifiedNameScore(query: string, candidate: string): number {
+  return Math.max(nameMatchScore(query, candidate).score, compactNameScore(query, candidate), segmentedScore(query, candidate));
 }
 
 export interface NameMatch {
