@@ -14,7 +14,7 @@ public class UpdateReceiver extends BroadcastReceiver {
         else if (status == PackageInstaller.STATUS_PENDING_USER_ACTION) {
             // Never leave lock task without the employee's PIN.
             Intent confirmation = intent.getParcelableExtra(Intent.EXTRA_INTENT);
-            if (!KioskController.locked(context) && confirmation != null) {
+            if (!KioskController.restricted(context) && confirmation != null) {
                 try {
                     confirmation.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
                     context.startActivity(confirmation);
@@ -23,7 +23,7 @@ public class UpdateReceiver extends BroadcastReceiver {
             }
             int session = intent.getIntExtra(PackageInstaller.EXTRA_SESSION_ID, -1);
             if (session >= 0) try { context.getPackageManager().getPackageInstaller().abandonSession(session); } catch (Exception ignored) {}
-            message = "Android требует подтверждение. Выйдите из киоска по PIN и попробуйте снова.";
+            message = "Android требует подтверждение. Снимите закрепление экрана или выйдите из киоска по PIN и попробуйте снова.";
         } else message = "Не удалось установить обновление: " + intent.getStringExtra(PackageInstaller.EXTRA_STATUS_MESSAGE);
         context.getSharedPreferences("updater", 0).edit().putString("result", message).apply();
         UpdatePlugin.finished();
