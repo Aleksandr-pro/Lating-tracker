@@ -123,6 +123,8 @@ test('Android показывает связь и число сохранённы
     w.eval(config); w.LATING_API_BASE = 'https://example.test'; w.eval(app);
     const label = w.document.querySelector('#tablet-connection');
     assert.equal(label.hidden, false);
+    assert.ok(label.closest('.topbar'), 'статус находится в верхней шапке');
+    assert.equal(w.document.querySelectorAll('#tablet-connection').length, 1);
     assert.match(label.textContent, /Ожидают отправки: 2/);
     w.dispatchEvent(new w.Event('offline'));
     assert.match(label.textContent, /Нет связи с сервером/);

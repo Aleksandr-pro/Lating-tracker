@@ -118,7 +118,7 @@ button, input, select { font: inherit; color: inherit; }
 
 /* ---------- Табы ---------- */
 .tabs {
-  position: sticky; top: calc(var(--safe-top) + 62px);
+  position: sticky; top: var(--header-offset, calc(var(--safe-top) + 62px));
   z-index: 19;
   display: flex; gap: 4px;
   padding: 6px 12px;
@@ -750,7 +750,7 @@ body.edits-disabled .tl-del { display: none !important; }
     box-shadow: var(--shadow);
     padding: 18px;
     position: sticky;
-    top: calc(var(--safe-top) + 112px);
+    top: calc(var(--header-offset, calc(var(--safe-top) + 62px)) + 50px);
     max-height: calc(100dvh - 150px);
     display: flex;
     flex-direction: column;
@@ -764,7 +764,7 @@ body.edits-disabled .tl-del { display: none !important; }
   }
   .view-mark .mark-side {
     position: sticky;
-    top: calc(var(--safe-top) + 112px);
+    top: calc(var(--header-offset, calc(var(--safe-top) + 62px)) + 50px);
   }
   .view-mark .mark-card input { font-size: 17px; }
   .form-row { grid-template-columns: minmax(0, 1fr) 130px; gap: 12px; }
@@ -792,7 +792,7 @@ body.edits-disabled .tl-del { display: none !important; }
     max-height: 340px;
     overflow-y: auto;
   }
-  .view-history > .history-side > .card:first-child { grid-area: side; position: sticky; top: calc(var(--safe-top) + 112px); }
+  .view-history > .history-side > .card:first-child { grid-area: side; position: sticky; top: calc(var(--header-offset, calc(var(--safe-top) + 62px)) + 50px); }
   .view-history .table-wrap { overflow-x: auto; }
 
   /* Таблицы на планшете — крупнее и ровнее */
@@ -905,6 +905,7 @@ body.edits-disabled .tl-del { display: none !important; }
 .tablet-update .btn { flex-shrink: 0; }
 
 /* Видимый статус связи только на Android-планшете. */
-.tablet-connection { margin: 8px 12px; border-radius: 10px; padding: 9px 12px; font-size: 14px; font-weight: 650; }
-.tablet-connection.is-online { background: #dcfce7; color: #14532d; }
-.tablet-connection.is-waiting { background: #fef3c7; color: #713f12; }
+.tablet-connection { margin-top: 3px; font-size: 12px; font-weight: 650; line-height: 1.25; overflow-wrap: break-word; overflow-wrap: anywhere; }
+.tablet-connection::before { content: "●"; margin-right: 5px; }
+.tablet-connection.is-online { color: #bbf7d0; }
+.tablet-connection.is-waiting { color: #fef08a; }

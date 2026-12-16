@@ -280,6 +280,12 @@
     toastTimer = setTimeout(() => (el.hidden = true), 2800);
   }
 
+  function updateHeaderOffset() {
+    if (nativePlatform !== 'android') return;
+    const height = $('.topbar').getBoundingClientRect().height;
+    if (height > 0) document.documentElement.style.setProperty('--header-offset', `${Math.ceil(height)}px`);
+  }
+
   function setSync(status) {
     state.syncStatus = status;
     const el = $('#sync-status');
@@ -292,6 +298,7 @@
     const text = { online: 'Подключено', offline: 'Нет связи с сервером', syncing: 'Проверка связи…' }[status] || 'Проверка связи…';
     label.textContent = text + (count ? ` · Ожидают отправки: ${count}` : '');
     label.className = 'tablet-connection ' + (status === 'online' && !count ? 'is-online' : 'is-waiting');
+    updateHeaderOffset();
   }
 
   function cacheSet(key, value) {
@@ -1538,6 +1545,8 @@
         }
       });
       document.addEventListener('visibilitychange', () => { if (!document.hidden) void checkTabletUpdate(); });
+      window.addEventListener('resize', updateHeaderOffset);
+      if (typeof ResizeObserver !== 'undefined') new ResizeObserver(updateHeaderOffset).observe($('.topbar'));
       setInterval(checkTabletConnection, 30000);
       setSync('syncing');
       setInterval(checkTabletUpdate, 6 * 60 * 60 * 1000);
