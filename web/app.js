@@ -44,6 +44,7 @@
     dates: [],
     busy: false,
     online: navigator.onLine,
+    syncStatus: 'syncing',
     pending: JSON.parse(localStorage.getItem('lating.pending.v1') || '[]'),
   };
 
@@ -280,9 +281,17 @@
   }
 
   function setSync(status) {
+    state.syncStatus = status;
     const el = $('#sync-status');
     el.className = 'clock-status ' + status;
-    el.title = { online: 'Данные синхронизированы', offline: 'Нет сети — работаем локально', syncing: 'Синхронизация…' }[status] || '';
+    el.title = { online: 'Связь с сервером есть', offline: 'Нет связи с сервером', syncing: 'Проверка связи…' }[status] || '';
+    if (nativePlatform !== 'android') return;
+    const label = $('#tablet-connection');
+    label.hidden = false;
+    const count = state.pending.length;
+    const text = { online: 'Подключено', offline: 'Нет связи с сервером', syncing: 'Проверка связи…' }[status] || 'Проверка связи…';
+    label.textContent = text + (count ? ` · Ожидают отправки: ${count}` : '');
+    label.className = 'tablet-connection ' + (status === 'online' && !count ? 'is-online' : 'is-waiting');
   }
 
   function cacheSet(key, value) {
@@ -722,23 +731,41 @@
     setSync('offline');
   }
 
+  // Отправляем только один раз за раз. Очередь может пополняться во время запроса.
+  let pendingFlush = null;
   async function flushPending() {
+    if (pendingFlush) return pendingFlush;
     if (!state.pending.length) return;
-    const remaining = [];
-    for (const item of state.pending) {
-      try {
-        await api('/api/checkins', { method: 'POST', body: JSON.stringify(item) });
-      } catch (err) {
-        if (err.status === 422) continue; // некорректный ввод — отбрасываем
-        remaining.push(item);
+    pendingFlush = (async () => {
+      for (const item of [...state.pending]) {
+        try {
+          await api('/api/checkins', { method: 'POST', body: JSON.stringify(item) });
+          state.pending = state.pending.filter((entry) => entry !== item);
+          localStorage.setItem('lating.pending.v1', JSON.stringify(state.pending));
+          setSync('online');
+        } catch (err) {
+          // Даже при ошибке проверки (422) отметка не должна исчезнуть из очереди.
+          if (!err.status || err.status >= 500) { setSync('offline'); break; }
+          setSync('online');
+        }
       }
-    }
-    state.pending = remaining;
-    localStorage.setItem('lating.pending.v1', JSON.stringify(state.pending));
-    if (remaining.length === 0) {
+      if (!state.pending.length) await loadToday();
+    })();
+    try { await pendingFlush; } finally { pendingFlush = null; }
+  }
+
+  let checkingTabletConnection = false;
+  async function checkTabletConnection() {
+    if (nativePlatform !== 'android' || checkingTabletConnection) return;
+    checkingTabletConnection = true;
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 8000);
+    try {
+      await api('/api/health', { signal: controller.signal });
       setSync('online');
-      await loadToday();
-    }
+      await flushPending();
+    } catch { setSync('offline'); }
+    finally { clearTimeout(timeout); checkingTabletConnection = false; }
   }
 
   function handleCheckinSuccess(data) {
@@ -1506,6 +1533,8 @@
         }
       });
       document.addEventListener('visibilitychange', () => { if (!document.hidden) void checkTabletUpdate(); });
+      setInterval(checkTabletConnection, 30000);
+      setSync('syncing');
       setInterval(checkTabletUpdate, 6 * 60 * 60 * 1000);
       void checkTabletUpdate();
     }
@@ -1771,7 +1800,6 @@
     await flushPending();
     renderClock();
     updateSubmitState();
-    setSync(state.online ? 'online' : 'offline');
     $('#version-label').textContent = 'v' + VERSION;
     if (!isNative && 'serviceWorker' in navigator) {
       navigator.serviceWorker.register('sw.js').catch(() => {});

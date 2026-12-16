@@ -65,6 +65,8 @@ test('веб-версия не показывает управление кио�
     w.document.querySelector('#open-settings').click();
     await tick();
     assert.equal(w.document.querySelector('#kiosk-settings').hidden, true);
+    w.dispatchEvent(new w.Event('offline'));
+    assert.equal(w.document.querySelector('#tablet-connection').hidden, true);
   } finally { dom.window.close(); }
 });
 
@@ -108,5 +110,49 @@ test('неотправленные отметки блокируют устан�
     await tick();
     assert.equal(installs, 0);
     assert.match(warning, /отправки всех отметок/);
+  } finally { w.close(); }
+});
+
+test('Android показывает связь и число сохранённых отметок', async () => {
+  const dom = new JSDOM(html, { url: 'https://example.test/', runScripts: 'outside-only' });
+  const w = dom.window;
+  w.localStorage.setItem('lating.pending.v1', JSON.stringify([{ name: 'Один' }, { name: 'Два' }]));
+  w.fetch = () => new Promise(() => {});
+  w.Capacitor = { isNativePlatform: () => true, getPlatform: () => 'android', Plugins: {} };
+  try {
+    w.eval(config); w.LATING_API_BASE = 'https://example.test'; w.eval(app);
+    const label = w.document.querySelector('#tablet-connection');
+    assert.equal(label.hidden, false);
+    assert.match(label.textContent, /Ожидают отправки: 2/);
+    w.dispatchEvent(new w.Event('offline'));
+    assert.match(label.textContent, /Нет связи с сервером/);
+    assert.match(label.textContent, /Ожидают отправки: 2/);
+    assert.match(label.className, /is-waiting/);
+  } finally { w.close(); }
+});
+
+test('непринятые сервером отметки остаются в очереди и видны на планшете', async () => {
+  const dom = new JSDOM(html, { url: 'https://example.test/', runScripts: 'outside-only' });
+  const w = dom.window;
+  w.localStorage.setItem('lating.pending.v1', JSON.stringify([{ name: 'Тест Тест', class: '8А' }]));
+  w.fetch = () => new Promise(() => {});
+  w.Capacitor = { isNativePlatform: () => true, getPlatform: () => 'android', Plugins: {} };
+  try {
+    w.eval(config); w.LATING_API_BASE = 'https://example.test'; w.eval(app);
+    let attempts = 0;
+    w.fetch = async (url) => {
+      if (String(url).includes('/api/checkins')) {
+        attempts++;
+        return { ok: false, status: 422, text: async () => JSON.stringify({ error: 'Неверная смена' }) };
+      }
+      // Other requests remain pending so they cannot obscure the assertion.
+      return new Promise(() => {});
+    };
+    w.dispatchEvent(new w.Event('online'));
+    await tick(); await tick();
+    assert.equal(attempts, 1);
+    assert.equal(JSON.parse(w.localStorage.getItem('lating.pending.v1')).length, 1);
+    assert.match(w.document.querySelector('#tablet-connection').textContent, /Ожидают отправки: 1/);
+    assert.match(w.document.querySelector('#tablet-connection').className, /is-waiting/);
   } finally { w.close(); }
 });

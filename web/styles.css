@@ -903,3 +903,8 @@ body.edits-disabled .tl-del { display: none !important; }
 /* Только Android: уведомление об обновлении */
 .tablet-update { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 10px 14px; background: var(--primary-soft); border-radius: 12px; margin: 8px 12px; }
 .tablet-update .btn { flex-shrink: 0; }
+
+/* Видимый статус связи только на Android-планшете. */
+.tablet-connection { margin: 8px 12px; border-radius: 10px; padding: 9px 12px; font-size: 14px; font-weight: 650; }
+.tablet-connection.is-online { background: #dcfce7; color: #14532d; }
+.tablet-connection.is-waiting { background: #fef3c7; color: #713f12; }
