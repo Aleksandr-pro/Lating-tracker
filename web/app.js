@@ -1489,6 +1489,28 @@
     // настройки
     $('#open-settings').addEventListener('click', openSettings);
     if (nativePlatform === 'android') {
+      $('#tablet-update-install').addEventListener('click', async () => {
+        if (state.pending.length) {
+          alert('Сначала дождитесь отправки всех отметок на сервер.');
+          return;
+        }
+        const button = $('#tablet-update-install');
+        button.disabled = true;
+        try {
+          await plugin('TabletUpdate').install();
+          $('#tablet-update-text').textContent = 'Обновление устанавливается…';
+          setTimeout(checkTabletUpdate, 10000);
+        } catch (e) {
+          if (e.message !== 'Отменено') alert(e.message || 'Не удалось установить обновление');
+          button.disabled = false;
+        }
+      });
+      document.addEventListener('visibilitychange', () => { if (!document.hidden) void checkTabletUpdate(); });
+      setInterval(checkTabletUpdate, 6 * 60 * 60 * 1000);
+      void checkTabletUpdate();
+    }
+
+    if (nativePlatform === 'android') {
       $('#kiosk-enable').addEventListener('click', async () => {
         try { await plugin('Kiosk').enable(); await updateKioskStatus(); }
         catch (e) { alert(e.message || 'Не удалось включить киоск'); }
@@ -1560,6 +1582,23 @@
     document.body.classList.toggle('edits-disabled', !allowed);
     const hint = $('#edits-off-hint');
     if (hint) hint.hidden = allowed;
+  }
+
+  let updateCheckInProgress = false;
+  async function checkTabletUpdate() {
+    if (nativePlatform !== 'android' || updateCheckInProgress) return;
+    updateCheckInProgress = true;
+    try {
+      const result = await plugin('TabletUpdate').check();
+      const banner = $('#tablet-update');
+      banner.hidden = !result.available;
+      if (result.available) {
+        $('#tablet-update-text').textContent = result.result || ('Доступно обновление ' + result.version);
+        $('#tablet-update-install').disabled = !!result.installing;
+        if (result.installing) setTimeout(checkTabletUpdate, 10000);
+      }
+    } catch { /* Нет сети или сервис временно недоступен — попробуем позже. */ }
+    finally { updateCheckInProgress = false; }
   }
 
   async function updateKioskStatus() {

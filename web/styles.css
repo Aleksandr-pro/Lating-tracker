@@ -899,3 +899,7 @@ body.edits-disabled .tl-del { display: none !important; }
 }
 .shift-note { font-size: 12px; color: var(--muted); }
 .hint.error { color: var(--danger); }
+
+/* Только Android: уведомление об обновлении */
+.tablet-update { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 10px 14px; background: var(--primary-soft); border-radius: 12px; margin: 8px 12px; }
+.tablet-update .btn { flex-shrink: 0; }

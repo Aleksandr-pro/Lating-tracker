@@ -67,3 +67,46 @@ test('веб-версия не показывает управление кио�
     assert.equal(w.document.querySelector('#kiosk-settings').hidden, true);
   } finally { dom.window.close(); }
 });
+
+test('Android показывает обновление и вызывает установку; без Android баннер скрыт', async () => {
+  const android = await setup('android', { owner: true, locked: true });
+  try {
+    let installs = 0;
+    android.w.Capacitor.Plugins.TabletUpdate = {
+      check: async () => ({ available: true, version: '1.0.100', installing: false }),
+      install: async () => { installs++; return { started: true }; },
+    };
+    android.w.document.dispatchEvent(new android.w.Event('visibilitychange'));
+    // JSDOM documents are hidden by default; explicitly mark it visible.
+    Object.defineProperty(android.w.document, 'hidden', { value: false, configurable: true });
+    android.w.document.dispatchEvent(new android.w.Event('visibilitychange'));
+    await tick();
+    assert.equal(android.w.document.querySelector('#tablet-update').hidden, false);
+    assert.match(android.w.document.querySelector('#tablet-update-text').textContent, /1\.0\.100/);
+    android.w.document.querySelector('#tablet-update-install').click();
+    await tick();
+    assert.equal(installs, 1);
+    assert.equal(android.w.document.querySelector('#tablet-update-install').disabled, true);
+  } finally { android.dom.window.close(); }
+});
+
+test('неотправленные отметки блокируют установку обновления', async () => {
+  const htmlWithQueue = new JSDOM(html, { url: 'https://example.test/', runScripts: 'outside-only' });
+  const w = htmlWithQueue.window;
+  let installs = 0, warning = '';
+  w.localStorage.setItem('lating.pending.v1', JSON.stringify([{name:'Тест'}]));
+  w.fetch = () => new Promise(() => {});
+  w.alert = text => { warning = text; };
+  w.Capacitor = { isNativePlatform: () => true, getPlatform: () => 'android', Plugins: { TabletUpdate: {
+    check: async () => ({ available: true, version: '1.0.100' }),
+    install: async () => { installs++; },
+  } } };
+  try {
+    w.eval(config); w.LATING_API_BASE = 'https://example.test'; w.eval(app);
+    await tick();
+    w.document.querySelector('#tablet-update-install').click();
+    await tick();
+    assert.equal(installs, 0);
+    assert.match(warning, /отправки всех отметок/);
+  } finally { w.close(); }
+});
