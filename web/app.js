@@ -44,6 +44,7 @@
     dates: [],
     busy: false,
     online: navigator.onLine,
+    syncStatus: 'syncing',
     pending: JSON.parse(localStorage.getItem('lating.pending.v1') || '[]'),
   };
 
@@ -280,9 +281,17 @@
   }
 
   function setSync(status) {
+    state.syncStatus = status;
     const el = $('#sync-status');
     el.className = 'clock-status ' + status;
-    el.title = { online: 'Данные синхронизированы', offline: 'Нет сети — работаем локально', syncing: 'Синхронизация…' }[status] || '';
+    el.title = { online: 'Связь с сервером есть', offline: 'Нет связи с сервером', syncing: 'Проверка связи…' }[status] || '';
+    if (nativePlatform !== 'android') return;
+    const label = $('#tablet-connection');
+    label.hidden = false;
+    const count = state.pending.length;
+    const text = { online: 'Подключено', offline: 'Нет связи с сервером', syncing: 'Проверка связи…' }[status] || 'Проверка связи…';
+    label.textContent = text + (count ? ` · Ожидают отправки: ${count}` : '');
+    label.className = 'tablet-connection ' + (status === 'online' && !count ? 'is-online' : 'is-waiting');
   }
 
   function cacheSet(key, value) {
@@ -722,23 +731,41 @@
     setSync('offline');
   }
 
+  // Отправляем только один раз за раз. Очередь может пополняться во время запроса.
+  let pendingFlush = null;
   async function flushPending() {
+    if (pendingFlush) return pendingFlush;
     if (!state.pending.length) return;
-    const remaining = [];
-    for (const item of state.pending) {
-      try {
-        await api('/api/checkins', { method: 'POST', body: JSON.stringify(item) });
-      } catch (err) {
-        if (err.status === 422) continue; // некорректный ввод — отбрасываем
-        remaining.push(item);
+    pendingFlush = (async () => {
+      for (const item of [...state.pending]) {
+        try {
+          await api('/api/checkins', { method: 'POST', body: JSON.stringify(item) });
+          state.pending = state.pending.filter((entry) => entry !== item);
+          localStorage.setItem('lating.pending.v1', JSON.stringify(state.pending));
+          setSync('online');
+        } catch (err) {
+          // Даже при ошибке проверки (422) отметка не должна исчезнуть из очереди.
+          if (!err.status || err.status >= 500) { setSync('offline'); break; }
+          setSync('online');
+        }
       }
-    }
-    state.pending = remaining;
-    localStorage.setItem('lating.pending.v1', JSON.stringify(state.pending));
-    if (remaining.length === 0) {
+      if (!state.pending.length) await loadToday();
+    })();
+    try { await pendingFlush; } finally { pendingFlush = null; }
+  }
+
+  let checkingTabletConnection = false;
+  async function checkTabletConnection() {
+    if (nativePlatform !== 'android' || checkingTabletConnection) return;
+    checkingTabletConnection = true;
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 8000);
+    try {
+      await api('/api/health', { signal: controller.signal });
       setSync('online');
-      await loadToday();
-    }
+      await flushPending();
+    } catch { setSync('offline'); }
+    finally { clearTimeout(timeout); checkingTabletConnection = false; }
   }
 
   function handleCheckinSuccess(data) {
@@ -1488,6 +1515,41 @@
 
     // настройки
     $('#open-settings').addEventListener('click', openSettings);
+    if (nativePlatform === 'android') {
+      $('#tablet-update-install').addEventListener('click', async () => {
+        if (state.pending.length) {
+          alert('Сначала дождитесь отправки всех отметок на сервер.');
+          return;
+        }
+        const button = $('#tablet-update-install');
+        button.disabled = true;
+        try {
+          await plugin('TabletUpdate').install();
+          $('#tablet-update-text').textContent = 'Обновление устанавливается…';
+          setTimeout(checkTabletUpdate, 10000);
+        } catch (e) {
+          if (e.message !== 'Отменено') alert(e.message || 'Не удалось установить обновление');
+          button.disabled = false;
+        }
+      });
+      document.addEventListener('visibilitychange', () => { if (!document.hidden) void checkTabletUpdate(); });
+      setInterval(checkTabletConnection, 30000);
+      setSync('syncing');
+      setInterval(checkTabletUpdate, 6 * 60 * 60 * 1000);
+      void checkTabletUpdate();
+    }
+
+    if (nativePlatform === 'android') {
+      $('#kiosk-enable').addEventListener('click', async () => {
+        try { await plugin('Kiosk').enable(); await updateKioskStatus(); }
+        catch (e) { alert(e.message || 'Не удалось включить киоск'); }
+      });
+      $('#kiosk-exit').addEventListener('click', async () => {
+        try { await plugin('Kiosk').exit(); await updateKioskStatus(); }
+        catch (e) { if (e.message !== 'Отменено') alert(e.message || 'Не удалось выйти из киоска'); }
+      });
+    }
+
     $$('[data-close]').forEach((el) => el.addEventListener('click', closeSheets));
     document.addEventListener('keydown', (e) => {
       if (e.key === 'Escape') closeSheets();
@@ -1551,20 +1613,49 @@
     if (hint) hint.hidden = allowed;
   }
 
+  let updateCheckInProgress = false;
+  async function checkTabletUpdate() {
+    if (nativePlatform !== 'android' || updateCheckInProgress) return;
+    updateCheckInProgress = true;
+    try {
+      const result = await plugin('TabletUpdate').check();
+      const banner = $('#tablet-update');
+      banner.hidden = !result.available;
+      if (result.available) {
+        $('#tablet-update-text').textContent = result.result || ('Доступно обновление ' + result.version);
+        $('#tablet-update-install').disabled = !!result.installing;
+        if (result.installing) setTimeout(checkTabletUpdate, 10000);
+      }
+    } catch { /* Нет сети или сервис временно недоступен — попробуем позже. */ }
+    finally { updateCheckInProgress = false; }
+  }
+
+  async function updateKioskStatus() {
+    if (nativePlatform !== 'android') return;
+    const section = $('#kiosk-settings');
+    section.hidden = false;
+    try {
+      const status = await plugin('Kiosk').status();
+      $('#kiosk-status').textContent = !status.owner
+        ? 'Киоск не настроен: требуется назначить приложение владельцем устройства. См. инструкцию для администратора.'
+        : status.locked ? 'Киоск включён. Выход защищён PIN-кодом.'
+        : 'Киоск приостановлен или не запустился. Нажмите «Включить киоск».';
+      $('#kiosk-enable').hidden = !status.owner || status.locked;
+      $('#kiosk-exit').hidden = !status.owner || !status.locked;
+    } catch {
+      $('#kiosk-status').textContent = 'Режим киоска недоступен в этой сборке.';
+      $('#kiosk-enable').hidden = true;
+      $('#kiosk-exit').hidden = true;
+    }
+  }
+
   async function openSettings() {
     const cfg = state.config || {};
-    // Подставляем настройки школы с сервера (если ещё не загружены)
-    try {
-      const st = await api('/api/settings');
-      $('#set-school-name').value = st.schoolName || '';
-      $('#set-lesson-start').value = st.lessonStart || '';
-      $('#set-late-after').value = st.lateAfterMin ?? '';
-      $('#set-edits-allowed').checked = st.editsAllowed !== false;
-      if (state.config) state.config.editsAllowed = st.editsAllowed;
-    } catch {
-      $('#set-school-name').value = cfg.schoolName || '';
-      $('#set-edits-allowed').checked = cfg.editsAllowed !== false;
-    }
+    // Киоск должен быть доступен для выхода даже при недоступном сервере.
+    $('#set-school-name').value = cfg.schoolName || '';
+    $('#set-lesson-start').value = cfg.lessonStart || '';
+    $('#set-late-after').value = cfg.lateAfterMin ?? '';
+    $('#set-edits-allowed').checked = cfg.editsAllowed !== false;
     const url = DEFAULT_API_BASE || (isNative ? 'не задан в сборке' : location.origin);
     $('#about-block').innerHTML = `
       <dl>
@@ -1575,6 +1666,18 @@
         <dt>Не отправлено</dt><dd>${state.pending.length}</dd>
       </dl>`;
     openSheet('settings-sheet');
+    // Обновление статуса киоска не ждёт сеть; настройки школы догружаются отдельно.
+    void updateKioskStatus();
+    try {
+      const st = await api('/api/settings');
+      // Не перезаписываем поля, если пользователь уже редактирует настройки.
+      if ($('#settings-sheet').hidden || $('#settings-sheet').contains(document.activeElement)) return;
+      $('#set-school-name').value = st.schoolName || '';
+      $('#set-lesson-start').value = st.lessonStart || '';
+      $('#set-late-after').value = st.lateAfterMin ?? '';
+      $('#set-edits-allowed').checked = st.editsAllowed !== false;
+      if (state.config) state.config.editsAllowed = st.editsAllowed;
+    } catch { /* остаются локальные значения */ }
   }
 
   /**
@@ -1697,7 +1800,6 @@
     await flushPending();
     renderClock();
     updateSubmitState();
-    setSync(state.online ? 'online' : 'offline');
     $('#version-label').textContent = 'v' + VERSION;
     if (!isNative && 'serviceWorker' in navigator) {
       navigator.serviceWorker.register('sw.js').catch(() => {});
