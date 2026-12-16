@@ -6,7 +6,8 @@ import android.content.Intent;
 import android.content.pm.PackageInfo;
 import android.content.pm.PackageInstaller;
 import android.content.pm.PackageManager;
-import android.content.pm.Signature;
+import android.net.Uri;
+import android.provider.Settings;
 import android.os.Build;
 import android.text.InputType;
 import android.widget.EditText;
@@ -104,7 +105,9 @@ public class UpdatePlugin extends Plugin {
     }
     @PluginMethod public void install(PluginCall call) {
         getActivity().runOnUiThread(() -> {
-            if (!KioskController.isOwner(getContext())) { call.reject("Для установки настройте планшет как управляемое устройство (Device Owner)."); return; }
+            if (!KioskController.isOwner(getContext()) && KioskController.restricted(getContext())) {
+                call.reject("Для подтверждения обновления снимите закрепление экрана и повторите установку."); return;
+            }
             if (INSTALLING.get()) { call.reject("Обновление уже устанавливается."); return; }
             EditText pin = new EditText(getActivity());
             pin.setInputType(InputType.TYPE_CLASS_NUMBER | InputType.TYPE_NUMBER_VARIATION_PASSWORD);
@@ -114,11 +117,35 @@ public class UpdatePlugin extends Plugin {
                 .setPositiveButton("Установить", null).setOnCancelListener(d -> call.reject("Отменено")).create();
             dialog.setOnShowListener(d -> dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
                 if (!"2525".contentEquals(pin.getText())) { pin.setError("Неверный PIN"); return; }
-                if (!INSTALLING.compareAndSet(false, true)) { call.reject("Обновление уже устанавливается."); dialog.dismiss(); return; }
-                dialog.dismiss(); new Thread(() -> installRelease(call)).start();
+                dialog.dismiss();
+                // Android 8+ requires explicit per-app permission for normal (non-device-owner) installs.
+                if (!KioskController.isOwner(getContext()) && Build.VERSION.SDK_INT >= 26 &&
+                    !getContext().getPackageManager().canRequestPackageInstalls()) {
+                    showInstallPermission(call);
+                    return;
+                }
+                if (!INSTALLING.compareAndSet(false, true)) { call.reject("Обновление уже устанавливается."); return; }
+                new Thread(() -> installRelease(call)).start();
             }));
             dialog.show();
         });
+    }
+    private void showInstallPermission(PluginCall call) {
+        new AlertDialog.Builder(getActivity())
+            .setTitle("Разрешите установку обновлений")
+            .setMessage("На следующем экране включите разрешение для этого приложения, затем вернитесь и снова нажмите «Установить».")
+            .setNegativeButton("Отмена", (d, w) -> call.reject("Отменено"))
+            .setOnCancelListener(d -> call.reject("Отменено"))
+            .setPositiveButton("Открыть настройки", (d, w) -> {
+                try {
+                    Intent settings = new Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                        Uri.parse("package:" + getContext().getPackageName()));
+                    getActivity().startActivity(settings);
+                    JSObject result = new JSObject(); result.put("permissionRequired", true); call.resolve(result);
+                } catch (RuntimeException e) {
+                    call.reject("Не удалось открыть разрешение установки: " + e.getMessage());
+                }
+            }).show();
     }
     @SuppressWarnings("deprecation")
     private void verifyApk(File file, Release release) throws Exception {

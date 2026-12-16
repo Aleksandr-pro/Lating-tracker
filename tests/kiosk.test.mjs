@@ -156,3 +156,21 @@ test('непринятые сервером отметки остаются в �
     assert.match(w.document.querySelector('#tablet-connection').className, /is-waiting/);
   } finally { w.close(); }
 });
+
+test('если Android просит разрешение установки, кнопка доступна для повторной попытки', async () => {
+  const { dom, w } = await setup('android', { owner: false, locked: false });
+  try {
+    w.Capacitor.Plugins.TabletUpdate = {
+      check: async () => ({ available: true, version: '1.0.100', installing: false }),
+      install: async () => ({ permissionRequired: true }),
+    };
+    Object.defineProperty(w.document, 'hidden', { value: false, configurable: true });
+    w.document.dispatchEvent(new w.Event('visibilitychange'));
+    await tick();
+    const button = w.document.querySelector('#tablet-update-install');
+    button.click();
+    await tick();
+    assert.equal(button.disabled, false);
+    assert.match(w.document.querySelector('#tablet-update-text').textContent, /Разрешите установку/);
+  } finally { dom.window.close(); }
+});

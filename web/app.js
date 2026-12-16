@@ -1524,9 +1524,14 @@
         const button = $('#tablet-update-install');
         button.disabled = true;
         try {
-          await plugin('TabletUpdate').install();
-          $('#tablet-update-text').textContent = 'Обновление устанавливается…';
-          setTimeout(checkTabletUpdate, 10000);
+          const result = await plugin('TabletUpdate').install();
+          if (result.permissionRequired) {
+            $('#tablet-update-text').textContent = 'Разрешите установку, вернитесь и нажмите «Установить» снова';
+            button.disabled = false;
+          } else {
+            $('#tablet-update-text').textContent = 'Обновление устанавливается…';
+            setTimeout(checkTabletUpdate, 10000);
+          }
         } catch (e) {
           if (e.message !== 'Отменено') alert(e.message || 'Не удалось установить обновление');
           button.disabled = false;

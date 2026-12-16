@@ -21,6 +21,10 @@ final class KioskController {
         ActivityManager am = (ActivityManager) c.getSystemService(Context.ACTIVITY_SERVICE);
         return am != null && am.getLockTaskModeState() == ActivityManager.LOCK_TASK_MODE_LOCKED;
     }
+    static boolean restricted(Context c) {
+        ActivityManager am = (ActivityManager) c.getSystemService(Context.ACTIVITY_SERVICE);
+        return am != null && am.getLockTaskModeState() != ActivityManager.LOCK_TASK_MODE_NONE;
+    }
     static void start(Activity a) {
         if (!isOwner(a)) throw new IllegalStateException("Планшет не настроен как управляемое устройство.");
         DevicePolicyManager d = (DevicePolicyManager) a.getSystemService(Context.DEVICE_POLICY_SERVICE);
