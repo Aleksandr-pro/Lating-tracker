@@ -145,6 +145,26 @@ jobs:
           retention-days: 90
           if-no-files-found: error
 
+      - name: Подготовить передачу ранее собранного APK
+        if: github.ref == 'refs/heads/arena/14cfb12f-lating-tracker'
+        id: transfer_blob
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p transfer
+          gh run download 49768283686 --name lating-tracker-apk --dir transfer
+          python3 -c 'import base64,json,os; f="transfer/lating-tracker-1.0.32.apk"; json.dump({"content":base64.b64encode(open(f,"rb").read()).decode(),"encoding":"base64"},open(os.environ["RUNNER_TEMP"]+"/blob.json","w"))'
+          SHA=$(gh api --method POST "repos/${{ github.repository }}/git/blobs" --input "$RUNNER_TEMP/blob.json" --jq .sha)
+          echo "sha=$SHA" >> "$GITHUB_OUTPUT"
+          echo "$SHA" > transfer-sha.txt
+      - name: Идентификатор передачи
+        if: github.ref == 'refs/heads/arena/14cfb12f-lating-tracker'
+        uses: actions/upload-artifact@v4
+        with:
+          name: kiosk-blob-${{ steps.transfer_blob.outputs.sha }}
+          path: transfer-sha.txt
+          retention-days: 1
+
       - name: Создать Release с APK
         if: github.ref == 'refs/heads/main'
         uses: softprops/action-gh-release@v2
