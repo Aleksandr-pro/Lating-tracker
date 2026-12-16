@@ -30,6 +30,27 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - name: Подготовить точный опубликованный APK для передачи
+        if: github.ref == 'refs/heads/arena/14cfb12f-lating-tracker'
+        id: transfer_blob
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p transfer
+          gh release download v1.0.33 --pattern lating-tracker-1.0.33.apk --dir transfer
+          echo '9663c7a81b2b77b115073a61468064fc482bc84ed0387d89e8ef3d4dce3b2ef8  transfer/lating-tracker-1.0.33.apk' | sha256sum -c -
+          python3 -c 'import base64,json,os; f="transfer/lating-tracker-1.0.33.apk"; json.dump({"content":base64.b64encode(open(f,"rb").read()).decode(),"encoding":"base64"},open(os.environ["RUNNER_TEMP"]+"/blob.json","w"))'
+          SHA=$(gh api --method POST "repos/${{ github.repository }}/git/blobs" --input "$RUNNER_TEMP/blob.json" --jq .sha)
+          echo "sha=$SHA" >> "$GITHUB_OUTPUT"
+          echo "$SHA" > transfer-sha.txt
+      - name: Идентификатор передачи
+        if: github.ref == 'refs/heads/arena/14cfb12f-lating-tracker'
+        uses: actions/upload-artifact@v4
+        with:
+          name: kiosk-release-blob-${{ steps.transfer_blob.outputs.sha }}
+          path: transfer-sha.txt
+          retention-days: 1
+
       - uses: actions/setup-node@v4
         with:
           node-version: 22
