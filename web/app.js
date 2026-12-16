@@ -1488,6 +1488,17 @@
 
     // настройки
     $('#open-settings').addEventListener('click', openSettings);
+    if (nativePlatform === 'android') {
+      $('#kiosk-enable').addEventListener('click', async () => {
+        try { await plugin('Kiosk').enable(); await updateKioskStatus(); }
+        catch (e) { alert(e.message || 'Не удалось включить киоск'); }
+      });
+      $('#kiosk-exit').addEventListener('click', async () => {
+        try { await plugin('Kiosk').exit(); await updateKioskStatus(); }
+        catch (e) { if (e.message !== 'Отменено') alert(e.message || 'Не удалось выйти из киоска'); }
+      });
+    }
+
     $$('[data-close]').forEach((el) => el.addEventListener('click', closeSheets));
     document.addEventListener('keydown', (e) => {
       if (e.key === 'Escape') closeSheets();
@@ -1551,20 +1562,32 @@
     if (hint) hint.hidden = allowed;
   }
 
+  async function updateKioskStatus() {
+    if (nativePlatform !== 'android') return;
+    const section = $('#kiosk-settings');
+    section.hidden = false;
+    try {
+      const status = await plugin('Kiosk').status();
+      $('#kiosk-status').textContent = !status.owner
+        ? 'Киоск не настроен: требуется назначить приложение владельцем устройства. См. инструкцию для администратора.'
+        : status.locked ? 'Киоск включён. Выход защищён PIN-кодом.'
+        : 'Киоск приостановлен или не запустился. Нажмите «Включить киоск».';
+      $('#kiosk-enable').hidden = !status.owner || status.locked;
+      $('#kiosk-exit').hidden = !status.owner || !status.locked;
+    } catch {
+      $('#kiosk-status').textContent = 'Режим киоска недоступен в этой сборке.';
+      $('#kiosk-enable').hidden = true;
+      $('#kiosk-exit').hidden = true;
+    }
+  }
+
   async function openSettings() {
     const cfg = state.config || {};
-    // Подставляем настройки школы с сервера (если ещё не загружены)
-    try {
-      const st = await api('/api/settings');
-      $('#set-school-name').value = st.schoolName || '';
-      $('#set-lesson-start').value = st.lessonStart || '';
-      $('#set-late-after').value = st.lateAfterMin ?? '';
-      $('#set-edits-allowed').checked = st.editsAllowed !== false;
-      if (state.config) state.config.editsAllowed = st.editsAllowed;
-    } catch {
-      $('#set-school-name').value = cfg.schoolName || '';
-      $('#set-edits-allowed').checked = cfg.editsAllowed !== false;
-    }
+    // Киоск должен быть доступен для выхода даже при недоступном сервере.
+    $('#set-school-name').value = cfg.schoolName || '';
+    $('#set-lesson-start').value = cfg.lessonStart || '';
+    $('#set-late-after').value = cfg.lateAfterMin ?? '';
+    $('#set-edits-allowed').checked = cfg.editsAllowed !== false;
     const url = DEFAULT_API_BASE || (isNative ? 'не задан в сборке' : location.origin);
     $('#about-block').innerHTML = `
       <dl>
@@ -1575,6 +1598,18 @@
         <dt>Не отправлено</dt><dd>${state.pending.length}</dd>
       </dl>`;
     openSheet('settings-sheet');
+    // Обновление статуса киоска не ждёт сеть; настройки школы догружаются отдельно.
+    void updateKioskStatus();
+    try {
+      const st = await api('/api/settings');
+      // Не перезаписываем поля, если пользователь уже редактирует настройки.
+      if ($('#settings-sheet').hidden || $('#settings-sheet').contains(document.activeElement)) return;
+      $('#set-school-name').value = st.schoolName || '';
+      $('#set-lesson-start').value = st.lessonStart || '';
+      $('#set-late-after').value = st.lateAfterMin ?? '';
+      $('#set-edits-allowed').checked = st.editsAllowed !== false;
+      if (state.config) state.config.editsAllowed = st.editsAllowed;
+    } catch { /* остаются локальные значения */ }
   }
 
   /**
