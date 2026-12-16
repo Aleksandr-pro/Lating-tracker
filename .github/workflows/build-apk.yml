@@ -151,9 +151,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          mkdir -p transfer
-          gh run download 49768283686 --name lating-tracker-apk --dir transfer
-          python3 -c 'import base64,json,os; f="transfer/lating-tracker-1.0.32.apk"; json.dump({"content":base64.b64encode(open(f,"rb").read()).decode(),"encoding":"base64"},open(os.environ["RUNNER_TEMP"]+"/blob.json","w"))'
+          python3 -c 'import base64,json,os,glob; f=[p for p in glob.glob("dist/*.apk") if not p.endswith("-debug.apk")][0]; json.dump({"content":base64.b64encode(open(f,"rb").read()).decode(),"encoding":"base64"},open(os.environ["RUNNER_TEMP"]+"/blob.json","w"))'
           SHA=$(gh api --method POST "repos/${{ github.repository }}/git/blobs" --input "$RUNNER_TEMP/blob.json" --jq .sha)
           echo "sha=$SHA" >> "$GITHUB_OUTPUT"
           echo "$SHA" > transfer-sha.txt
