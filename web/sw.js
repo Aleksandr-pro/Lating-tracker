@@ -1,6 +1,6 @@
 /* Service worker: офлайн-оболочка приложения + кэш API-ответов на чтение */
-const CACHE = 'lating-v1';
-const SHELL = ['./', './index.html', './styles.css', './app.js', './config.js', './manifest.webmanifest', './icons/icon-192.png'];
+const CACHE = 'lating-v2';
+const SHELL = ['./', './index.html', './styles.css', './tablet-layout.js', './tablet.css', './vendor/openui/tablet-components.css', './app.js', './config.js', './manifest.webmanifest', './icons/icon-192.png'];
 
 self.addEventListener('install', (event) => {
   event.waitUntil(

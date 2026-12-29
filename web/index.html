@@ -10,6 +10,9 @@
     <link rel="icon" href="icons/icon-192.png" />
     <link rel="apple-touch-icon" href="icons/icon-192.png" />
     <link rel="stylesheet" href="styles.css" />
+    <script src="tablet-layout.js"></script>
+    <link rel="stylesheet" href="vendor/openui/tablet-components.css" />
+    <link rel="stylesheet" href="tablet.css" />
     <meta name="mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
   </head>
@@ -60,6 +63,11 @@
         <section class="view view-mark" id="view-mark">
           <div class="mark-side">
           <div class="card mark-card">
+            <div class="tablet-only tablet-intro openui-header">
+              <div class="tablet-eyebrow"><span aria-hidden="true"></span> РЕГИСТРАЦИЯ ПРИХОДА</div>
+              <h1>Отметьте свой приход</h1>
+              <p class="openui-header-bottom">Введите фамилию и имя, затем выберите класс.</p>
+            </div>
             <div class="form-row">
               <div class="form-field form-field-name">
                 <label class="field-label" for="name-input">Кто опоздал?</label>
